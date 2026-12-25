@@ -11,19 +11,77 @@
 
   const siteCfg = config.sites.gemini;
   const winterCfg = config.winter;
+  const themeCfg = config.theme;
+
+  function parseRgbaLuminance(colorStr) {
+    if (!colorStr) {
+      return null;
+    }
+    const match = colorStr.match(/rgba?\(([^)]+)\)/);
+    if (!match) {
+      return null;
+    }
+    const parts = match[1].split(",").map((part) => parseFloat(part.trim()));
+    if (parts.length < 3 || parts.some((n) => !Number.isFinite(n))) {
+      return null;
+    }
+    const alpha = parts.length >= 4 && Number.isFinite(parts[3]) ? parts[3] : 1;
+    if (alpha < themeCfg.transparentAlphaThreshold) {
+      return null;
+    }
+    return (
+      parts[0] * themeCfg.luminanceWeightR +
+      parts[1] * themeCfg.luminanceWeightG +
+      parts[2] * themeCfg.luminanceWeightB
+    );
+  }
+
+  function detectDarkMode(sampleElement) {
+    const candidates = [sampleElement, document.body, document.documentElement];
+    for (let i = 0; i < candidates.length; i += 1) {
+      let el = candidates[i];
+      while (el) {
+        const lum = parseRgbaLuminance(window.getComputedStyle(el).backgroundColor);
+        if (lum !== null) {
+          return lum < themeCfg.darkLuminanceThreshold;
+        }
+        el = el.parentElement;
+      }
+    }
+    return window.matchMedia(themeCfg.darkColorSchemeQuery).matches;
+  }
 
   /**
-   * Verified selectors for gemini.google.com.
+   * Verified selectors from live inspection of gemini.google.com (zero-state view).
+   * Greeting text is intentionally omitted so snow can pass in front of it.
    *
-   * Intentionally left empty until the live page is inspected via Chrome DevTools
-   * so no selectors are guessed. Greeting text must remain outside every group
-   * so snow can pass in front of it.
+   * Note: `messages` is left empty until an active chat conversation is inspected.
    */
   const SELECTORS = {
-    inputBox: [],
-    sidebar: [],
-    topBar: [],
-    buttons: [],
+    inputBox: [
+      "input-area-v2 fieldset > div",
+      "input-area-v2 fieldset",
+      "input-area-v2",
+    ],
+    sidebar: [
+      "bard-sidenav",
+      "side-navigation-content",
+    ],
+    topBar: [
+      "top-bar-actions",
+      "bard-mode-switcher",
+      "chat-app-side-nav-menu-button",
+    ],
+    buttons: [
+      "temp-chat-button",
+      "desktop-get-app-button",
+      "gem-button button",
+      "gem-icon-button button",
+      "suggestion button.card-button",
+      "chat-spark-toggle gem-segmented-button button",
+      "#gb a",
+      "#gb button",
+    ],
     messages: [],
   };
 
@@ -78,32 +136,38 @@
     }
   }
 
-  function findInputRect(selectors, viewportWidth, viewportHeight) {
+  function findInputEntry(selectors, viewportWidth, viewportHeight) {
     if (!selectors || selectors.length === 0) {
       return null;
     }
-    const nodes = document.querySelectorAll(selectors.join(","));
-    for (let i = 0; i < nodes.length; i += 1) {
-      const el = nodes[i];
-      const rect = el.getBoundingClientRect();
-      if (!isElementVisible(el, rect, viewportWidth, viewportHeight)) {
-        continue;
+    // Check selectors in priority order so the inner visible pill wins over outer wrappers.
+    for (let s = 0; s < selectors.length; s += 1) {
+      const nodes = document.querySelectorAll(selectors[s]);
+      for (let i = 0; i < nodes.length; i += 1) {
+        const el = nodes[i];
+        const rect = el.getBoundingClientRect();
+        if (!isElementVisible(el, rect, viewportWidth, viewportHeight)) {
+          continue;
+        }
+        const style = window.getComputedStyle(el);
+        const parsedRadius = parseFloat(style.borderTopLeftRadius);
+        const radius = Number.isFinite(parsedRadius) && parsedRadius > 0
+          ? parsedRadius
+          : winterCfg.inputCornerRadiusPx;
+        const maskRect = toMaskRect(
+          rect,
+          winterCfg.inputMaskPaddingX,
+          winterCfg.inputMaskPaddingTop,
+          winterCfg.inputMaskPaddingX,
+          winterCfg.inputMaskPaddingBottom,
+          radius,
+          viewportWidth,
+          viewportHeight
+        );
+        if (maskRect) {
+          return { element: el, rect: maskRect };
+        }
       }
-      const style = window.getComputedStyle(el);
-      const parsedRadius = parseFloat(style.borderTopLeftRadius);
-      const radius = Number.isFinite(parsedRadius) && parsedRadius > 0
-        ? parsedRadius
-        : winterCfg.inputCornerRadiusPx;
-      return toMaskRect(
-        rect,
-        winterCfg.inputMaskPaddingX,
-        winterCfg.inputMaskPaddingTop,
-        winterCfg.inputMaskPaddingX,
-        winterCfg.inputMaskPaddingBottom,
-        radius,
-        viewportWidth,
-        viewportHeight
-      );
     }
     return null;
   }
@@ -156,6 +220,11 @@
       this.onChange = null;
     },
 
+    getInputRect(viewportWidth, viewportHeight) {
+      const entry = findInputEntry(SELECTORS.inputBox, viewportWidth, viewportHeight);
+      return entry ? entry.rect : null;
+    },
+
     getLayout(viewportWidth, viewportHeight) {
       const overlayRects = [];
       collectRects(
@@ -191,13 +260,16 @@
         overlayRects
       );
 
-      const landRect = findInputRect(SELECTORS.inputBox, viewportWidth, viewportHeight);
+      const inputEntry = findInputEntry(SELECTORS.inputBox, viewportWidth, viewportHeight);
+      const landRect = inputEntry ? inputEntry.rect : null;
       const excludeRects = landRect ? overlayRects.concat([landRect]) : overlayRects;
+      const isDarkMode = detectDarkMode(inputEntry ? inputEntry.element : null);
 
       return {
         excludeRects,
         overlayRects,
         landRect,
+        isDarkMode,
       };
     },
   };

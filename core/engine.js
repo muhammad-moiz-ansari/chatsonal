@@ -41,6 +41,7 @@
         excludeRects: [],
         overlayRects: [],
         landRect: null,
+        isDarkMode: true,
       };
       this.lastLayoutTime = 0;
       this.layoutDirty = true;
@@ -259,6 +260,15 @@
         return;
       }
       if (!this.layoutDirty && now - this.lastLayoutTime < this.canvasConfig.layoutRefreshMs) {
+        // Keep the input box rect live every frame so the snow cap moves and stretches smoothly
+        // during scrolling, multi-line typing, and window resizing.
+        if (typeof this.site.getInputRect === "function") {
+          const liveInput = this.site.getInputRect(this.width, this.height);
+          this.layout.landRect = liveInput;
+          this.layout.excludeRects = liveInput
+            ? this.layout.overlayRects.concat([liveInput])
+            : this.layout.overlayRects;
+        }
         return;
       }
       this.layout = this.site.getLayout(this.width, this.height);
@@ -288,6 +298,7 @@
         now,
         pointer: this.pointer,
         layout: this.layout,
+        isDarkMode: this.layout ? Boolean(this.layout.isDarkMode) : true,
         config: this.config,
       };
     }
