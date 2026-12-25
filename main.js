@@ -36,6 +36,7 @@
   let storedAmount = null;
   let storedMaxBallSize = null;
   let storedMaxBalls = null;
+  let lastClearSeq = null;
 
   function getEffectiveAmount() {
     if (typeof storedAmount === "number") {
@@ -46,22 +47,22 @@
       : config.amount.defaultCount;
   }
 
-  function getEffectiveOptions() {
+  function getOverrides() {
     return {
       maxBallSize:
         typeof storedMaxBallSize === "number"
           ? storedMaxBallSize
-          : config.snowballs.maxBallSize,
+          : config.winter.snowballs.maxBallSize,
       maxBalls:
         typeof storedMaxBalls === "number"
           ? storedMaxBalls
-          : config.snowballs.maxBalls,
+          : config.winter.snowballs.maxBalls,
     };
   }
 
   function applyState() {
     engine.setAmount(getEffectiveAmount());
-    engine.applyOptions(getEffectiveOptions());
+    engine.setOverrides(getOverrides());
     if (enabled) {
       engine.start();
     } else {
@@ -75,6 +76,7 @@
       config.storageKeys.amount,
       config.storageKeys.maxBallSize,
       config.storageKeys.maxBalls,
+      config.storageKeys.clearCommand,
     ];
     chrome.storage.local.get(keys, (items) => {
       if (chrome.runtime.lastError) {
@@ -92,6 +94,9 @@
       }
       if (typeof items[config.storageKeys.maxBalls] === "number") {
         storedMaxBalls = items[config.storageKeys.maxBalls];
+      }
+      if (typeof items[config.storageKeys.clearCommand] === "number") {
+        lastClearSeq = items[config.storageKeys.clearCommand];
       }
       applyState();
     });
@@ -122,8 +127,12 @@
       storedMaxBalls = typeof next === "number" ? next : null;
       changed = true;
     }
-    if (changes[config.storageKeys.clearToken] && changes[config.storageKeys.clearToken].newValue) {
-      engine.clearSnowballs();
+    if (changes[config.storageKeys.clearCommand]) {
+      const next = changes[config.storageKeys.clearCommand].newValue;
+      if (typeof next === "number" && next !== lastClearSeq) {
+        lastClearSeq = next;
+        engine.clearInteractive();
+      }
     }
     if (changed) {
       applyState();

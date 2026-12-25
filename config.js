@@ -16,7 +16,7 @@
       amount: "chatsonal_amount",
       maxBallSize: "chatsonal_max_ball_size",
       maxBalls: "chatsonal_max_balls",
-      clearToken: "chatsonal_clear_token",
+      clearCommand: "chatsonal_clear_seq",
     },
 
     // Media query used to detect users who prefer reduced motion.
@@ -40,8 +40,10 @@
       maxDeltaSeconds: 0.05,          // Clamp frame dt so tab switches do not teleport flakes.
       msPerSecond: 1000,              // Milliseconds in one second for rAF timestamp conversion.
       pointerIdleTimeoutMs: 120,      // Delay after pointer stops before wind velocity drops to zero.
-      pointerVelocitySmoothing: 0.35, // Smoothing blend factor (0-1) for cursor velocity.
+      pointerVelocitySmoothing: 0.42, // Smoothing blend factor (0-1) for cursor/throw velocity.
       pointerMaxDtSeconds: 0.1,       // Ignore huge gaps between pointer events when computing velocity.
+      clickSwallowWindowMs: 250,      // Window after a canvas drag in which synthetic click is swallowed.
+      dragThresholdPx: 3,             // Movement distance treated as an active drag.
       layoutRefreshMs: 250,           // Throttle interval for re-reading DOM element bounding boxes.
       minViewportSizePx: 1,           // Floor viewport dimensions to avoid zero-sized canvas math.
     },
@@ -53,119 +55,6 @@
       step: 5,                        // Slider step size.
       defaultCount: 95,               // Default flake count for standard motion preference.
       reducedMotionCount: 35,         // Lower default flake count for prefers-reduced-motion users.
-    },
-
-    // Step 3: interactive snowballs, snowmen, rounded-box collisions, and powder bursts.
-    snowballs: {
-      // Required core settings (maxBallSize and maxBalls can be overridden in the popup).
-      maxBallSize: 34,                // Maximum snowball radius in CSS pixels.
-      maxBalls: 12,                   // Maximum active snowballs allowed on screen at once.
-      burstHeight: 290,               // Height above the chat box top edge where balls burst (CSS px).
-      gravity: 980,                   // Downward acceleration in CSS px/s^2.
-      bounce: 0.42,                   // Restitution on box and ball collisions (0 = clay, 1 = bouncy).
-      growthRate: 0.085,              // Radius gained per pixel rolled along the snow cap.
-      lumpiness: 0.095,               // Organic radial bumpiness amplitude (fraction of radius).
-
-      // Popup slider bounds for maxBallSize and maxBalls.
-      maxBallSizeMin: 18,             // Minimum allowed "Max ball size" slider value (CSS px radius).
-      maxBallSizeMax: 52,             // Maximum allowed "Max ball size" slider value (CSS px radius).
-      maxBallSizeStep: 2,             // Slider step for max ball size.
-      maxBallsMin: 2,                 // Minimum allowed "Max balls" slider value.
-      maxBallsMax: 24,                // Maximum allowed "Max balls" slider value.
-      maxBallsStep: 1,                // Slider step for max balls.
-
-      // Picking up from the snow cap and rolling.
-      startRadius: 11,                // Initial radius when scooping a snowball off the cap (CSS px).
-      capPickupPaddingY: 12,          // Extra grab band above/below the cap surface for easy pickup.
-      capCarveDepth: 5.5,             // Depth removed from the snow cap when scooping a ball.
-      capCarveSpreadColumns: 6,       // Half-width in columns of the scoop depression on the cap.
-      capRollCarveFactor: 0.045,      // Cap height shaved per px rolled while growing a ball.
-      capRollToleranceY: 18,          // Vertical band near cap top where dragging grows the ball.
-      dragMinDistancePx: 4,           // Pointer move threshold to classify an interaction as a drag.
-      clickSuppressMs: 180,           // Window after pointerup to swallow the trailing click event.
-      throwVelocityScale: 1.0,        // Multiplier applied to pointer release velocity when flicking.
-      maxThrowSpeed: 1250,            // Clamp on throw velocity in CSS px/s.
-      rollingFriction: 0.96,          // Horizontal damping per frame while sliding on the box.
-      airDrag: 0.996,                 // Subtle per-frame air drag on thrown balls.
-      spinRollRatio: 1.0,             // Rotation radians per arc length traveled / radius.
-      restSpeedThreshold: 14,         // Below this speed (px/s), small resting bounces settle to zero.
-
-      // Physics sub-stepping so fast balls never tunnel through the chat box.
-      physicsSubsteps: 4,             // Base physics sub-steps per animation frame.
-      maxSubsteps: 12,                // Upper cap when a very fast ball needs extra steps.
-      substepDistanceFactor: 0.45,    // Max travel per sub-step as a fraction of ball radius.
-      pushOutPaddingPx: 0.5,          // Small clearance when pushing balls out of a moving/growing box.
-
-      // Ball-to-ball collisions and bursting.
-      hardHitBurstSpeed: 760,         // Impact speed (px/s) that bursts a ball into powder.
-      knockOffSpeed: 210,             // Ball impact speed (px/s) that breaks a snowman stack.
-      knockOffVerticalBoost: 0.28,    // Slight upward kick when a piece is knocked off a snowman.
-      despawnMarginPx: 60,            // Extra margin outside left/right/bottom window edges before removal.
-
-      // Stacking snowballs into snowmen.
-      maxStackSize: 3,                // Maximum balls in a single snowman stack (2 or 3).
-      stackMaxDropSpeed: 210,         // Gentle drop speed threshold required to stack cleanly.
-      stackAlignRatio: 0.68,          // Max horizontal center offset as a fraction of sum of radii.
-      stackOverlapRatio: 0.14,        // Vertical overlap fraction so stacked balls sit nestled.
-      stackSnapLerp: 14,              // Rate at which stacked balls softly align to their column.
-
-      // Lumpy outline geometry (rendered visually while physics uses a plain circle).
-      outlinePoints: 20,              // Number of radial control points around each lumpy snowball.
-      lumpHarmonicA: 3,               // Low-frequency lumpiness harmonic.
-      lumpHarmonicB: 5,               // Medium-frequency lumpiness harmonic.
-
-      // Powdered snow burst particles.
-      powderCountMin: 18,             // Minimum powder particles on burst.
-      powderCountMax: 34,             // Maximum powder particles on burst.
-      powderMinSpeed: 55,             // Slowest initial burst scatter speed (px/s).
-      powderMaxSpeed: 220,            // Fastest initial burst scatter speed (px/s).
-      powderGravity: 210,             // Gentle downward drift acceleration for powder (px/s^2).
-      powderDrag: 0.94,               // Air drag slowing powder down smoothly per frame.
-      powderMinRadius: 1.5,           // Smallest powder puff radius (CSS px).
-      powderMaxRadius: 4.5,           // Largest powder puff radius (CSS px).
-      powderMinLife: 0.55,            // Minimum particle lifetime in seconds.
-      powderMaxLife: 1.25,            // Maximum particle lifetime in seconds.
-      powderMaxParticles: 240,        // Global safety cap on active powder particles.
-
-      // Original-style snowman accessories & palette (works in light and dark themes).
-      darkPalette: {
-        ballTop: "#f7f9fc",
-        ballMid: "#e3e8f0",
-        ballBottom: "#c9d2df",
-        ballOutline: "rgba(255, 255, 255, 0.42)",
-        ballShadow: "rgba(0, 0, 0, 0.28)",
-        eyeColor: "#1d2430",
-        eyeHighlight: "#ffffff",
-        noseColor: "#ff7a29",
-        noseHighlight: "#ffb066",
-        hatCrown: "#2b3240",
-        hatBrim: "#1e2430",
-        hatBand: "#d94f5c",
-        scarfMain: "#d94f5c",
-        scarfStripe: "#f7e3c3",
-        armColor: "#6d4c37",
-        buttonColor: "#263042",
-        powderColor: "#eef3fa",
-      },
-      lightPalette: {
-        ballTop: "#ffffff",
-        ballMid: "#eef3fa",
-        ballBottom: "#d5dfee",
-        ballOutline: "rgba(104, 128, 164, 0.55)",
-        ballShadow: "rgba(42, 62, 94, 0.2)",
-        eyeColor: "#1f2937",
-        eyeHighlight: "#ffffff",
-        noseColor: "#f26b1d",
-        noseHighlight: "#ffae61",
-        hatCrown: "#354155",
-        hatBrim: "#232c3b",
-        hatBand: "#c93f4c",
-        scarfMain: "#c93f4c",
-        scarfStripe: "#fff0d6",
-        armColor: "#6a4731",
-        buttonColor: "#2d3a4f",
-        powderColor: "#dce6f4",
-      },
     },
 
     // Winter falling snow appearance, physics, cursor wind, fade, masking, and landing.
@@ -225,21 +114,34 @@
       landEdgeTolerancePx: 6,         // Vertical hit tolerance around the snow surface.
       landHorizontalInsetPx: 6,       // Small inset so flakes land inside rounded side shoulders.
 
-      // Step 2: thick, wavy, grainy dynamic snow cap along the top of the input box.
+      // Step 2: dynamic wavy snow cap along the top of the input box.
+      // Starts as a delicate thin white line and builds up over time as snow lands.
       snowCap: {
         // Key growth & height settings.
-        startingHeight: 16,           // Base snow cap thickness above the box top edge (CSS px).
-        growthSpeed: 0.85,            // Height added per landing flake (multiplied by flake radius).
+        startingHeight: 1.5,          // Initial thin frost line height (CSS px); builds up from flakes.
+        minVisibleHeightPx: 0.4,      // Columns below this reveal the bare input box rim.
+        fullThicknessRefPx: 14,       // Height at which bottom overlap and waves reach full softness.
+        growthSpeed: 2.4,             // Snow deposited per landing flake (multiplied by flake radius).
         maxHeight: 42,                // Maximum total cap thickness above the box top edge (CSS px).
 
         // Heightfield resolution and settling physics.
         columnWidthPx: 4,             // Horizontal spacing between heightfield columns (CSS px).
         minColumns: 28,               // Minimum heightfield samples for narrow boxes.
         maxColumns: 320,              // Maximum heightfield samples for wide boxes.
-        depositSpreadColumns: 4,      // Neighbor radius (in columns) lifted by each landing flake.
-        depositSigmaColumns: 1.85,    // Gaussian softness of each flake's bump.
-        settleRate: 2.8,              // Sideways diffusion rate per second so bumps stay soft.
+        depositSpreadColumns: 5,      // Neighbor radius (in columns) lifted by each landing flake.
+        depositSigmaColumns: 2.3,     // Gaussian softness of each flake's bump.
+        depositWaveBiasMin: 0.72,     // Minimum wave multiplier so drifts build uneven soft mounds.
+        depositWaveBiasSpan: 0.58,    // Extra wave multiplier range across the natural drift shape.
+        settleRate: 2.4,              // Sideways diffusion rate per second so bumps stay soft.
         maxSettleStepFactor: 0.42,    // Stability cap for explicit diffusion step per frame.
+
+        // Picking up and consuming snow with snowballs.
+        minPickupHeightPx: 2.0,       // Minimum local cap height required to scoop a new snowball.
+        pickupExtraHitTopPx: 10,      // Extra generous vertical grab tolerance above the cap crest.
+        pickupExtraHitBottomPx: 12,   // Extra vertical grab tolerance slightly below the box top edge.
+        pickupScoopMaxPx: 12,         // Maximum local cap depth scooped when starting a drag.
+        rollConsumeMaxPxPerSec: 18,   // Max cap height consumed per second while rolling over snow.
+        rollContactHeightSlackPx: 8,  // Distance tolerance above cap surface to count as rolling on snow.
 
         // Corner wrapping and organic wave contours (inspired by soft holiday drifts).
         cornerOverhangPx: 2,          // Slight horizontal overhang past outer left/right border.
@@ -248,25 +150,25 @@
         cornerWrapDropRatio: 0.36,    // How far left/right snow cheeks curve down around corners.
         minCornerWrapDropPx: 5,       // Minimum downward wrap at left/right corners (CSS px).
         maxCornerWrapDropPx: 11,      // Maximum downward wrap at left/right corners (CSS px).
-        minCornerThicknessPx: 3,      // Guarantees top and bottom curves never cross at corners.
+        minCornerThicknessPx: 1.5,    // Guarantees top and bottom curves never cross at corners.
         shoulderCurvePower: 2.4,      // Controls how smoothly the cap rounds down at left/right ends.
         shoulderWidthRatio: 0.11,     // Fraction of box width used for rounded side shoulders.
         shoulderMinWidthPx: 18,       // Minimum rounded shoulder width on narrow boxes (CSS px).
         shoulderMaxWidthPx: 38,       // Maximum rounded shoulder width on wide boxes (CSS px).
 
-        // Multi-harmonic top drift wave (creates broad gentle mounds like the reference).
-        primaryWaveAmpPx: 8.5,        // Height variation of the broad main drift mounds (CSS px).
+        // Multi-harmonic drift bias wave (guides growing snow into soft rolling mounds).
+        primaryWaveAmpPx: 8.5,        // Relative strength of broad drift mounds.
         primaryWaveCycles: 2.2,       // Number of broad wave cycles across the box width.
         primaryWavePhase: -0.35,      // Phase shift putting a soft mound slightly off-center.
-        secondaryWaveAmpPx: 3.4,      // Height variation of medium ripples (CSS px).
+        secondaryWaveAmpPx: 3.4,      // Relative strength of medium ripples.
         secondaryWaveCycles: 5.1,     // Medium ripple count across the box width.
         secondaryWavePhase: 1.1,      // Phase shift for medium ripples.
-        tertiaryWaveAmpPx: 1.3,       // Subtle small organic undulation (CSS px).
+        tertiaryWaveAmpPx: 1.3,       // Subtle small organic undulation.
         tertiaryWaveCycles: 9.7,      // Small ripple count across the box width.
         tertiaryWavePhase: 0.4,       // Phase shift for small ripples.
 
-        // Slightly wavy bottom edge overlapping the top of the input box.
-        bottomOverlapBasePx: 5.5,     // Base overlap downward into the input box (CSS px).
+        // Slightly wavy bottom edge overlapping the top of the input box (scales with snow depth).
+        bottomOverlapBasePx: 5.5,     // Full overlap downward into the input box (CSS px).
         bottomOverlapWaveAmpPx: 1.8,  // Gentle ripple amplitude on the bottom edge (CSS px).
         bottomOverlapWaveCycles: 3.6, // Ripple frequency along the bottom edge.
         bottomOverlapWavePhase: 0.7,  // Phase shift for the bottom edge ripple.
@@ -274,10 +176,12 @@
 
         // Internal sculpted shadow ridge (layered drift depth).
         gradientMidStop: 0.55,        // Vertical stop for the snow cap's midtone color.
+        innerShadeMinHeightPx: 7,     // Only show layered inner drift shade once snow builds up.
         innerShadeOffsetRatio: 0.44,  // Vertical fraction of height where soft shadow ridge starts.
         innerShadeWaveAmpPx: 4.5,     // Soft wave amplitude of the internal shaded drift.
         innerShadeWaveCycles: 2.7,    // Internal shadow drift wave count.
         innerShadeWavePhase: 1.9,     // Offset relative to main top ridge for layered look.
+        backRidgeMinHeightPx: 9,      // Only show distant back drift silhouette once snow is thick.
         backRidgeBoostPx: 2.5,        // Subtle extra peak behind the front snow silhouette.
         backRidgePhaseShift: 0.9,     // Horizontal phase offset for the faint back drift.
 
@@ -320,6 +224,121 @@
           bottomEdgeColor: "rgba(96, 120, 158, 0.28)",  // Defined wavy lower edge on white.
           grainDarkColor: "rgba(120, 142, 174, 0.26)",  // Cool matte grain specks.
           grainLightColor: "rgba(255, 255, 255, 0.72)", // Soft bright grain specks.
+        },
+      },
+
+      // Step 3: interactive snowballs, stacking snowmen, and powder bursts.
+      snowballs: {
+        // Core user-tunable settings (maxBallSize and maxBalls can be overridden in popup).
+        maxBallSize: 34,              // Default maximum snowball radius in CSS pixels.
+        maxBalls: 8,                  // Default maximum total snowballs (loose + stacked).
+        burstHeight: 320,             // Height above input box top that bursts a ball (CSS px).
+        gravity: 980,                 // Downward acceleration in CSS px/s².
+        bounce: 0,                    // Restitution (0 = no bounce, wet-snow thud and roll).
+        growthRate: 0.72,             // Scales consumed cap snow area into ball cross-section growth.
+        lumpiness: 0.065,             // Mild organic lumpiness (kept low so balls stay mostly round).
+
+        // Slider bounds shared by popup UI.
+        maxBallSizeMin: 16,           // Minimum selectable max ball radius in popup.
+        maxBallSizeMax: 60,           // Maximum selectable max ball radius in popup.
+        maxBallSizeStep: 2,           // Slider step for max ball size.
+        maxBallsMin: 1,               // Minimum selectable max ball count in popup.
+        maxBallsMax: 20,              // Maximum selectable max ball count in popup.
+        maxBallsStep: 1,              // Slider step for max ball count.
+
+        // Picking, rolling, dragging, and throwing physics.
+        minBallRadius: 9,             // Starting radius when scooping a fresh snowball (CSS px).
+        hitPaddingPx: 6,              // Extra grab radius around balls for easier clicking.
+        subStepDistancePx: 5,         // Maximum ball travel distance per collision sub-step.
+        maxSubSteps: 10,              // Hard cap on physics sub-steps per animation frame.
+        maxThrowSpeed: 1050,          // Maximum flick velocity applied on release (CSS px/s).
+        airDrag: 0.25,                // Gentle air drag rate per second.
+        groundFriction: 2.2,          // Rolling deceleration on chat box like heavy wet snow.
+        rollSpinBlend: 0.45,          // Smoothly couples ball rotation to tangential surface speed.
+        groundNormalThresholdY: -0.25,// Surface normal Y below which a ball counts as resting/rolling.
+        sideStopVelocityPx: 18,       // Below this speed while grounded, stop micro-creeping.
+        dragFollowRate: 28,           // Smoothness factor for moving grabbed balls toward cursor.
+        dragRollConsumeMinPx: 4,      // Minimum horizontal drag delta to trigger rolling snow pickup.
+
+        // Collision bursting, stacking, and snowman knock-off.
+        hardHitBurstSpeed: 680,       // Impact speed above which a ball bursts into powder.
+        knockOffSpeed: 210,           // Hit speed that knocks pieces off a snowman stack.
+        stackMaxImpactSpeed: 195,     // Maximum gentle drop speed that allows stacking.
+        stackMaxHorizRatio: 0.72,     // Horizontal alignment tolerance relative to combined radii.
+        stackMinVerticalRatio: 0.35,  // Incoming ball must sit above base ball to stack.
+        stackOverlapRatio: 0.16,      // Slight snug vertical tuck between stacked snowballs.
+        maxStackSize: 3,              // Maximum balls per snowman stack (2 = mini, 3 = full).
+        knockOffImpulseScale: 0.65,   // Momentum fraction imparted to knocked-off snowman balls.
+        knockOffUpwardLiftPx: 90,     // Small upward pop when a snowman ball is knocked loose.
+        stackCooldownSeconds: 0.35,   // Brief delay before a just-detached ball can re-stack.
+
+        // Slightly lumpy, round organic outline.
+        contourSegments: 24,          // Curve control segments around each ball's circumference.
+        lobeCountA: 3,                // First low-order harmonic lobe frequency.
+        lobeCountB: 5,                // Second gentle harmonic lobe frequency.
+        lobeWeightA: 0.65,            // Relative weight of first harmonic lobe.
+        lobeWeightB: 0.35,            // Relative weight of second harmonic lobe.
+
+        // Powdered snow burst particles.
+        powderCountMin: 18,           // Minimum powder particles spawned per burst.
+        powderCountMax: 30,           // Maximum powder particles spawned per burst.
+        powderSpeedMin: 45,           // Minimum outward burst speed (CSS px/s).
+        powderSpeedMax: 210,          // Maximum outward burst speed (CSS px/s).
+        powderUpwardBiasPx: 70,       // Slight upward puff added to burst velocities.
+        powderGravity: 150,           // Gentle downward drift gravity for powder (CSS px/s²).
+        powderDrag: 2.1,              // Air resistance slowing burst particles quickly.
+        powderMinRadius: 1.4,         // Smallest powder puff radius (CSS px).
+        powderMaxRadius: 4.4,         // Largest powder puff radius (CSS px).
+        powderLifeMinSeconds: 0.75,   // Shortest particle lifetime before fading out.
+        powderLifeMaxSeconds: 1.55,   // Longest particle lifetime before fading out.
+        powderSwayAmpPx: 14,          // Gentle sideways flutter as powder drifts down.
+        powderSwayFreq: 3.2,          // Flutter frequency in radians/s.
+
+        // Ball rendering shading and original cozy snowman accessories.
+        shadowBlurPx: 5,              // Soft contact shadow blur under grounded balls/snowmen.
+        shadowOffsetYPx: 2,           // Downward shadow offset.
+        outlineWidthPx: 1,            // Subtle edge stroke for visibility in light theme.
+        grainOpacity: 0.22,           // Rotating grain overlay opacity inside each ball.
+
+        darkPalette: {
+          highlight: "#f7fafd",       // Upper-left lit snow highlight on balls.
+          midtone: "#e2e8f0",         // Soft matte body color.
+          shade: "#bcc8d8",           // Cool underside shadow for round 3D feel.
+          outline: "rgba(255, 255, 255, 0.32)", // Subtle rim highlight.
+          shadow: "rgba(0, 0, 0, 0.32)",        // Ground shadow on dark theme.
+          powderColor: "#edf3fa",     // Powder puff color.
+        },
+        lightPalette: {
+          highlight: "#ffffff",       // Bright lit highlight.
+          midtone: "#edf2f9",         // Gentle cool matte midtone.
+          shade: "#cad6e6",           // Cool blue-grey underside for clear contrast on white.
+          outline: "rgba(116, 140, 174, 0.45)", // Crisp soft rim on light theme.
+          shadow: "rgba(48, 70, 106, 0.22)",    // Ground shadow on light theme.
+          powderColor: "#dce6f4",     // Soft icy powder puffs visible against light background.
+        },
+
+        // Original snowman accessory palette (cozy winter beanie, striped scarf, twig arms).
+        snowman: {
+          eyeColor: "#1f2937",        // Smooth pebble eye color.
+          eyeHighlightColor: "#ffffff",// Tiny eye catchlight.
+          mouthColor: "#2d3748",      // Subtle smile pebble dots.
+          carrotColor: "#f07c2e",     // Warm tapered carrot nose.
+          carrotShadeColor: "#c95b17",// Underside shade on carrot nose.
+          carrotLineColor: "#a8480d", // Fine carrot crease accents.
+          beanieColor: "#2b6e78",     // Deep spruce-teal knitted beanie crown.
+          beanieShadeColor: "#1c4d55",// Soft fold shading on beanie.
+          beanieCuffColor: "#d95d4d", // Warm berry-coral folded cuff band.
+          beanieRibColor: "rgba(255, 255, 255, 0.22)", // Subtle knit cuff ribbing.
+          pomPomColor: "#f4f7fb",     // Fluffy snow-white pom-pom.
+          scarfColor: "#d95d4d",      // Warm berry-coral scarf base.
+          scarfStripeColor: "#f6c96b",// Soft golden scarf stripes.
+          scarfShadeColor: "#ab4135", // Underside knot shadow.
+          twigColor: "#6e4b32",       // Natural forked birch/twig arm color.
+          twigHighlightColor: "#8f6547", // Subtle upper edge highlight on twig arms.
+          buttonColor: "#243040",     // Cozy pebble buttons on body ball(s).
+          tiltRadians: -0.14,         // Slight playful tilt for the knitted beanie.
+          scarfWaveAmpRad: 0.08,      // Gentle tail sway amplitude.
+          scarfWaveSpeed: 2.1,        // Gentle tail sway speed.
         },
       },
     },

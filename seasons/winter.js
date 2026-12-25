@@ -113,128 +113,120 @@
     ctx.lineTo(last.x, last.y);
   }
 
-  function traceClosedSmoothPoints(ctx, points) {
-    const n = points.length;
-    if (n < 3) {
-      return;
+  /**
+   * Computes collision info between a circle (cx, cy, r) and a solid rounded rectangle.
+   * Returns { nx, ny, penetration, contactX, contactY } or null when not colliding.
+   */
+  function roundedRectCollision(cx, cy, r, rect) {
+    const cr = clamp(rect.radius || 0, 0, Math.min(rect.width, rect.height) / 2);
+    const innerLeft = rect.left + cr;
+    const innerTop = rect.top + cr;
+    const innerRight = rect.right - cr;
+    const innerBottom = rect.bottom - cr;
+
+    const closestX = clamp(cx, innerLeft, innerRight);
+    const closestY = clamp(cy, innerTop, innerBottom);
+    const dx = cx - closestX;
+    const dy = cy - closestY;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist > 0) {
+      const signedDist = dist - cr;
+      if (signedDist >= r) {
+        return null;
+      }
+      const nx = dx / dist;
+      const ny = dy / dist;
+      return {
+        nx,
+        ny,
+        penetration: r - signedDist,
+        contactX: closestX + nx * cr,
+        contactY: closestY + ny * cr,
+      };
     }
-    const firstMidX = (points[n - 1].x + points[0].x) / 2;
-    const firstMidY = (points[n - 1].y + points[0].y) / 2;
+
+    // Ball center is strictly inside the inner rectangle (e.g. box moved/grew over it).
+    // Push out through the nearest outer face.
+    const distLeft = cx - rect.left;
+    const distRight = rect.right - cx;
+    const distTop = cy - rect.top;
+    const distBottom = rect.bottom - cy;
+    const minDist = Math.min(distLeft, distRight, distTop, distBottom);
+
+    if (minDist === distTop) {
+      return { nx: 0, ny: -1, penetration: distTop + r, contactX: cx, contactY: rect.top };
+    }
+    if (minDist === distBottom) {
+      return { nx: 0, ny: 1, penetration: distBottom + r, contactX: cx, contactY: rect.bottom };
+    }
+    if (minDist === distLeft) {
+      return { nx: -1, ny: 0, penetration: distLeft + r, contactX: rect.left, contactY: cy };
+    }
+    return { nx: 1, ny: 0, penetration: distRight + r, contactX: rect.right, contactY: cy };
+  }
+
+  /**
+   * Builds a smooth, slightly lumpy yet mostly round closed contour for a snowball.
+   */
+  function traceBallContour(ctx, ball, ballCfg) {
+    const segments = ballCfg.contourSegments;
+    const twoPi = Math.PI * 2;
+    const points = new Array(segments);
+
+    for (let i = 0; i < segments; i += 1) {
+      const localAngle = (i / segments) * twoPi;
+      const lobeA = Math.sin(localAngle * ballCfg.lobeCountA + ball.lobePhaseA) * ballCfg.lobeWeightA;
+      const lobeB = Math.sin(localAngle * ballCfg.lobeCountB + ball.lobePhaseB) * ballCfg.lobeWeightB;
+      const radiusScale = 1 + ballCfg.lumpiness * (lobeA + lobeB);
+      const r = ball.radius * radiusScale;
+      const worldAngle = localAngle + ball.rotation;
+      points[i] = {
+        x: ball.x + Math.cos(worldAngle) * r,
+        y: ball.y + Math.sin(worldAngle) * r,
+      };
+    }
+
+    const firstMidX = (points[segments - 1].x + points[0].x) / 2;
+    const firstMidY = (points[segments - 1].y + points[0].y) / 2;
     ctx.beginPath();
     ctx.moveTo(firstMidX, firstMidY);
-    for (let i = 0; i < n; i += 1) {
-      const curr = points[i];
-      const next = points[(i + 1) % n];
-      const midX = (curr.x + next.x) / 2;
-      const midY = (curr.y + next.y) / 2;
-      ctx.quadraticCurveTo(curr.x, curr.y, midX, midY);
+    for (let i = 0; i < segments; i += 1) {
+      const next = points[(i + 1) % segments];
+      const midX = (points[i].x + next.x) / 2;
+      const midY = (points[i].y + next.y) / 2;
+      ctx.quadraticCurveTo(points[i].x, points[i].y, midX, midY);
     }
     ctx.closePath();
   }
 
   /**
-   * Computes closest point and outward normal on a rounded rectangle relative to (cx, cy).
-   */
-  function resolveCircleRoundedRect(ball, rect, bounce, friction, pushOutPad, restThreshold) {
-    const r = Math.max(0, Math.min(rect.radius || 0, rect.width / 2, rect.height / 2));
-    const innerLeft = rect.left + r;
-    const innerRight = rect.right - r;
-    const innerTop = rect.top + r;
-    const innerBottom = rect.bottom - r;
-
-    const closestX = clamp(ball.x, innerLeft, innerRight);
-    const closestY = clamp(ball.y, innerTop, innerBottom);
-    const dx = ball.x - closestX;
-    const dy = ball.y - closestY;
-    const distSq = dx * dx + dy * dy;
-    const minDist = ball.r + r;
-
-    if (distSq >= minDist * minDist) {
-      return { hit: false, impactSpeed: 0, onTopSurface: false };
-    }
-
-    let nx = 0;
-    let ny = -1;
-    let penetration = 0;
-
-    if (distSq > 1e-6) {
-      const dist = Math.sqrt(distSq);
-      nx = dx / dist;
-      ny = dy / dist;
-      penetration = minDist - dist;
-    } else {
-      // Ball center is inside the inner rectangle: push out toward the nearest face.
-      const toLeft = ball.x - rect.left;
-      const toRight = rect.right - ball.x;
-      const toTop = ball.y - rect.top;
-      const toBottom = rect.bottom - ball.y;
-      const smallest = Math.min(toLeft, toRight, toTop, toBottom);
-      if (smallest === toTop) {
-        nx = 0;
-        ny = -1;
-        penetration = toTop + ball.r;
-      } else if (smallest === toBottom) {
-        nx = 0;
-        ny = 1;
-        penetration = toBottom + ball.r;
-      } else if (smallest === toLeft) {
-        nx = -1;
-        ny = 0;
-        penetration = toLeft + ball.r;
-      } else {
-        nx = 1;
-        ny = 0;
-        penetration = toRight + ball.r;
-      }
-    }
-
-    ball.x += nx * (penetration + pushOutPad);
-    ball.y += ny * (penetration + pushOutPad);
-
-    const vn = ball.vx * nx + ball.vy * ny;
-    let impactSpeed = 0;
-    if (vn < 0) {
-      impactSpeed = -vn;
-      const effectiveBounce = impactSpeed < restThreshold ? 0 : bounce;
-      ball.vx -= (1 + effectiveBounce) * vn * nx;
-      ball.vy -= (1 + effectiveBounce) * vn * ny;
-
-      // Apply tangential rolling friction on contact.
-      const tx = -ny;
-      const ty = nx;
-      const vt = ball.vx * tx + ball.vy * ty;
-      const nextVt = vt * friction;
-      ball.vx += (nextVt - vt) * tx;
-      ball.vy += (nextVt - vt) * ty;
-    }
-
-    const onTopSurface = ny < -0.5;
-    return { hit: true, impactSpeed, onTopSurface, nx, ny };
-  }
-
-  /**
-   * Dynamic heightfield snow cap wrapping around the rounded top corners of the input box.
+   * Dynamic heightfield snow cap along the top of the chat input box.
+   * Starts as a delicate thin white line, builds up organically from falling flakes,
+   * wraps smoothly around both rounded corners, and loses snow wherever picked up or rolled.
    */
   const snowCap = {
     columns: 0,
     width: 0,
-    baseHeight: [],
-    extraHeight: [],
-    nextExtra: [],
-    bottomOffset: [],
+    heights: [],
+    nextHeights: [],
+    waveBias: [],
+    shoulderFactors: [],
+    bottomFullOffsets: [],
     darkPattern: null,
     lightPattern: null,
 
     reset() {
       this.columns = 0;
       this.width = 0;
-      this.baseHeight = [];
-      this.extraHeight = [];
-      this.nextExtra = [];
-      this.bottomOffset = [];
+      this.heights = [];
+      this.nextHeights = [];
+      this.waveBias = [];
+      this.shoulderFactors = [];
+      this.bottomFullOffsets = [];
     },
 
-    _getCapBounds(landRect, capCfg) {
+    _getBounds(landRect, capCfg) {
       const left = landRect.left - capCfg.cornerOverhangPx;
       const right = landRect.right + capCfg.cornerOverhangPx;
       const width = Math.max(0, right - left);
@@ -256,7 +248,7 @@
       return { left, right, width, cornerRadius, wrapDropY, shoulderWidth };
     },
 
-    _waveOffset(u, capCfg, phaseShift) {
+    _rawWave(u, capCfg, phaseShift) {
       const twoPi = Math.PI * 2;
       return (
         Math.sin(u * twoPi * capCfg.primaryWaveCycles + capCfg.primaryWavePhase + phaseShift) *
@@ -277,7 +269,7 @@
     },
 
     _ensureGrid(landRect, capCfg) {
-      const bounds = this._getCapBounds(landRect, capCfg);
+      const bounds = this._getBounds(landRect, capCfg);
       const desiredCols = clamp(
         Math.round(bounds.width / capCfg.columnWidthPx),
         capCfg.minColumns,
@@ -288,130 +280,128 @@
         return bounds;
       }
 
-      const oldExtra = this.extraHeight;
+      const oldHeights = this.heights;
       const oldCols = this.columns;
-      const newExtra = new Array(desiredCols);
+      const newHeights = new Array(desiredCols);
+      const newWaveBias = new Array(desiredCols);
+      const newShoulders = new Array(desiredCols);
+      const newBottomFull = new Array(desiredCols);
 
-      for (let i = 0; i < desiredCols; i += 1) {
-        if (oldCols > 1 && desiredCols > 1) {
-          const srcPos = (i / (desiredCols - 1)) * (oldCols - 1);
-          const low = Math.floor(srcPos);
-          const high = Math.min(oldCols - 1, low + 1);
-          const frac = srcPos - low;
-          newExtra[i] = oldExtra[low] + (oldExtra[high] - oldExtra[low]) * frac;
-        } else {
-          newExtra[i] = 0;
-        }
-      }
-
-      this.columns = desiredCols;
-      this.width = bounds.width;
-      this.extraHeight = newExtra;
-      this.nextExtra = new Array(desiredCols).fill(0);
-      this.baseHeight = new Array(desiredCols);
-      this.bottomOffset = new Array(desiredCols);
-
+      const maxRawAmp =
+        capCfg.primaryWaveAmpPx + capCfg.secondaryWaveAmpPx + capCfg.tertiaryWaveAmpPx;
       const twoPi = Math.PI * 2;
+
       for (let i = 0; i < desiredCols; i += 1) {
         const u = desiredCols > 1 ? i / (desiredCols - 1) : 0;
         const xOffset = u * bounds.width;
         const distFromEdge = Math.min(xOffset, bounds.width - xOffset);
         const shoulder = this._shoulderFactor(distFromEdge, bounds.shoulderWidth, capCfg);
+        newShoulders[i] = shoulder;
 
-        const rawTop = capCfg.startingHeight + this._waveOffset(u, capCfg, 0);
-        const clampedTop = clamp(rawTop, 0, capCfg.maxHeight);
-        const topH = clampedTop * shoulder - bounds.wrapDropY * (1 - shoulder);
-        this.baseHeight[i] = topH;
+        const normWave = maxRawAmp > 0 ? (this._rawWave(u, capCfg, 0) / maxRawAmp + 1) / 2 : 0.5;
+        newWaveBias[i] = capCfg.depositWaveBiasMin + normWave * capCfg.depositWaveBiasSpan;
 
         const bottomWave =
           Math.sin(u * twoPi * capCfg.bottomOverlapWaveCycles + capCfg.bottomOverlapWavePhase) *
           capCfg.bottomOverlapWaveAmpPx;
         const cornerExtra = (1 - shoulder) * capCfg.bottomCornerExtraDropPx;
-        const minBottom = -topH + capCfg.minCornerThicknessPx;
-        this.bottomOffset[i] = Math.max(
-          minBottom,
-          capCfg.bottomOverlapBasePx + bottomWave + cornerExtra
-        );
+        newBottomFull[i] = capCfg.bottomOverlapBasePx + bottomWave + cornerExtra;
+
+        if (oldCols > 1 && desiredCols > 1) {
+          const srcPos = u * (oldCols - 1);
+          const low = Math.floor(srcPos);
+          const high = Math.min(oldCols - 1, low + 1);
+          const frac = srcPos - low;
+          newHeights[i] = oldHeights[low] + (oldHeights[high] - oldHeights[low]) * frac;
+        } else {
+          // Initial delicate thin white line along the top edge of the box.
+          newHeights[i] = capCfg.startingHeight * shoulder;
+        }
       }
+
+      this.columns = desiredCols;
+      this.width = bounds.width;
+      this.heights = newHeights;
+      this.nextHeights = new Array(desiredCols).fill(0);
+      this.waveBias = newWaveBias;
+      this.shoulderFactors = newShoulders;
+      this.bottomFullOffsets = newBottomFull;
 
       return bounds;
     },
 
-    surfaceYAt(worldX, landRect, capCfg) {
+    heightAt(worldX, landRect, capCfg) {
       if (!landRect || this.columns < 2) {
-        return landRect ? landRect.top : 0;
+        return 0;
       }
-      const bounds = this._getCapBounds(landRect, capCfg);
+      const bounds = this._getBounds(landRect, capCfg);
       const u = clamp((worldX - bounds.left) / bounds.width, 0, 1);
       const floatIdx = u * (this.columns - 1);
       const low = Math.floor(floatIdx);
       const high = Math.min(this.columns - 1, low + 1);
       const frac = floatIdx - low;
-      const base = this.baseHeight[low] + (this.baseHeight[high] - this.baseHeight[low]) * frac;
-      const extra = this.extraHeight[low] + (this.extraHeight[high] - this.extraHeight[low]) * frac;
-      return landRect.top - (base + extra);
+      return this.heights[low] + (this.heights[high] - this.heights[low]) * frac;
     },
 
-    containsPoint(worldX, worldY, landRect, capCfg, padY) {
+    surfaceYAt(worldX, landRect, capCfg) {
       if (!landRect) {
-        return false;
+        return 0;
       }
-      const bounds = this._ensureGrid(landRect, capCfg);
-      if (worldX < bounds.left || worldX > bounds.right) {
-        return false;
-      }
-      const topY = this.surfaceYAt(worldX, landRect, capCfg) - padY;
-      const bottomY = landRect.top + capCfg.bottomOverlapBasePx + padY;
-      return worldY >= topY && worldY <= bottomY;
+      return landRect.top - this.heightAt(worldX, landRect, capCfg);
     },
 
     deposit(worldX, flakeRadius, landRect, capCfg) {
       if (!landRect || this.columns < 2) {
         return;
       }
-      const bounds = this._getCapBounds(landRect, capCfg);
+      const bounds = this._getBounds(landRect, capCfg);
       const u = clamp((worldX - bounds.left) / bounds.width, 0, 1);
       const centerIdx = Math.round(u * (this.columns - 1));
-      const amount = capCfg.growthSpeed * flakeRadius;
+      const baseAmount = capCfg.growthSpeed * flakeRadius;
       const spread = capCfg.depositSpreadColumns;
       const twoSigmaSq = 2 * capCfg.depositSigmaColumns * capCfg.depositSigmaColumns;
 
       for (let d = -spread; d <= spread; d += 1) {
         const idx = centerIdx + d;
-        if (idx <= 0 || idx >= this.columns - 1) {
+        if (idx < 0 || idx >= this.columns) {
           continue;
         }
         const weight = Math.exp(-(d * d) / twoSigmaSq);
-        const maxExtra = Math.max(0, capCfg.maxHeight - Math.max(0, this.baseHeight[idx]));
-        const uCol = idx / (this.columns - 1);
-        const distFromEdge = Math.min(uCol * bounds.width, (1 - uCol) * bounds.width);
-        const shoulder = this._shoulderFactor(distFromEdge, bounds.shoulderWidth, capCfg);
-        this.extraHeight[idx] = Math.min(
-          maxExtra * shoulder,
-          this.extraHeight[idx] + amount * weight * shoulder
-        );
+        const shoulder = this.shoulderFactors[idx];
+        const colMax = capCfg.maxHeight * shoulder;
+        const delta = baseAmount * weight * this.waveBias[idx] * shoulder;
+        this.heights[idx] = Math.min(colMax, this.heights[idx] + delta);
       }
     },
 
-    carve(worldX, depth, spreadColumns, landRect, capCfg) {
-      if (!landRect || this.columns < 2 || depth <= 0) {
-        return;
+    /**
+     * Scoops/consumes snow across [worldX - radiusPx, worldX + radiusPx].
+     * Returns consumed cross-sectional snow area in CSS px².
+     */
+    consume(worldX, radiusPx, maxDepthPx, landRect, capCfg) {
+      if (!landRect || this.columns < 2 || radiusPx <= 0 || maxDepthPx <= 0) {
+        return 0;
       }
-      const bounds = this._getCapBounds(landRect, capCfg);
-      const u = clamp((worldX - bounds.left) / bounds.width, 0, 1);
-      const centerIdx = Math.round(u * (this.columns - 1));
-      const sigma = Math.max(1, spreadColumns * 0.5);
-      const twoSigmaSq = 2 * sigma * sigma;
+      const bounds = this._getBounds(landRect, capCfg);
+      const colStep = bounds.width / (this.columns - 1);
+      const startX = worldX - radiusPx;
+      const endX = worldX + radiusPx;
+      let consumedArea = 0;
 
-      for (let d = -spreadColumns; d <= spreadColumns; d += 1) {
-        const idx = centerIdx + d;
-        if (idx <= 0 || idx >= this.columns - 1) {
+      for (let i = 0; i < this.columns; i += 1) {
+        const colX = bounds.left + i * colStep;
+        if (colX < startX || colX > endX) {
           continue;
         }
-        const weight = Math.exp(-(d * d) / twoSigmaSq);
-        const minExtra = -Math.max(0, this.baseHeight[idx] - capCfg.minCornerThicknessPx);
-        this.extraHeight[idx] = Math.max(minExtra, this.extraHeight[idx] - depth * weight);
+        const norm = (colX - worldX) / radiusPx;
+        const weight = Math.max(0, 1 - norm * norm);
+        const take = Math.min(this.heights[i], maxDepthPx * weight);
+        if (take > 0) {
+          this.heights[i] -= take;
+          consumedArea += take * colStep;
+        }
       }
+      return consumedArea;
     },
 
     update(dt, landRect, capCfg) {
@@ -425,59 +415,27 @@
       }
 
       const stepFactor = Math.min(capCfg.maxSettleStepFactor, capCfg.settleRate * dt);
-      const src = this.extraHeight;
-      const dst = this.nextExtra;
+      const src = this.heights;
+      const dst = this.nextHeights;
       dst[0] = src[0];
       dst[this.columns - 1] = src[this.columns - 1];
 
       for (let i = 1; i < this.columns - 1; i += 1) {
         const avgNeighbor = (src[i - 1] + src[i + 1]) / 2;
-        dst[i] = src[i] + stepFactor * (avgNeighbor - src[i]);
+        dst[i] = Math.max(0, src[i] + stepFactor * (avgNeighbor - src[i]));
       }
 
-      this.extraHeight = dst;
-      this.nextExtra = src;
+      this.heights = dst;
+      this.nextHeights = src;
     },
 
-    _getGrainPattern(ctx, capCfg, palette, isDarkMode) {
+    getGrainPattern(ctx, capCfg, palette, isDarkMode) {
       const key = isDarkMode ? "darkPattern" : "lightPattern";
       if (!this[key]) {
         const tile = createGrainTile(capCfg, palette);
         this[key] = ctx.createPattern(tile, "repeat");
       }
       return this[key];
-    },
-
-    _buildPoints(bounds, landRect, capCfg, phaseShift, heightBoost) {
-      const n = this.columns;
-      const topPoints = new Array(n);
-      const bottomPoints = new Array(n);
-
-      for (let i = 0; i < n; i += 1) {
-        const u = n > 1 ? i / (n - 1) : 0;
-        const x = bounds.left + u * bounds.width;
-        let topH = this.baseHeight[i] + this.extraHeight[i];
-
-        if (phaseShift !== 0 || heightBoost !== 0) {
-          const distFromEdge = Math.min(u * bounds.width, (1 - u) * bounds.width);
-          const shoulder = this._shoulderFactor(distFromEdge, bounds.shoulderWidth, capCfg);
-          const shiftedWave =
-            this._waveOffset(u, capCfg, phaseShift) - this._waveOffset(u, capCfg, 0);
-          topH += (shiftedWave + heightBoost) * shoulder;
-        }
-
-        topPoints[i] = { x, y: landRect.top - topH };
-        bottomPoints[n - 1 - i] = { x, y: landRect.top + this.bottomOffset[i] };
-      }
-
-      return { topPoints, bottomPoints };
-    },
-
-    _traceCapPath(ctx, topPoints, bottomPoints) {
-      ctx.beginPath();
-      traceSmoothPoints(ctx, topPoints, true);
-      traceSmoothPoints(ctx, bottomPoints, false);
-      ctx.closePath();
     },
 
     render(ctx, landRect, capCfg, isDarkMode) {
@@ -490,100 +448,198 @@
       }
 
       const palette = isDarkMode ? capCfg.darkPalette : capCfg.lightPalette;
-      const mainShape = this._buildPoints(bounds, landRect, capCfg, 0, 0);
-      const backShape = this._buildPoints(
-        bounds,
-        landRect,
-        capCfg,
-        capCfg.backRidgePhaseShift,
-        capCfg.backRidgeBoostPx
-      );
+      const pattern = this.getGrainPattern(ctx, capCfg, palette, isDarkMode);
+      const colStep = bounds.width / (this.columns - 1);
+      const twoPi = Math.PI * 2;
 
+      // Render contiguous visible segments so scooped-out gaps reveal the bare box rim.
+      let startIdx = -1;
+      for (let i = 0; i <= this.columns; i += 1) {
+        const visible = i < this.columns && this.heights[i] > capCfg.minVisibleHeightPx;
+        if (visible && startIdx === -1) {
+          startIdx = i;
+        } else if (!visible && startIdx !== -1) {
+          const endIdx = i - 1;
+          this._renderSegment(
+            ctx,
+            startIdx,
+            endIdx,
+            bounds,
+            colStep,
+            landRect,
+            capCfg,
+            palette,
+            pattern,
+            twoPi
+          );
+          startIdx = -1;
+        }
+      }
+    },
+
+    _renderSegment(
+      ctx,
+      startIdx,
+      endIdx,
+      bounds,
+      colStep,
+      landRect,
+      capCfg,
+      palette,
+      pattern,
+      twoPi
+    ) {
+      const count = endIdx - startIdx + 1;
+      if (count < 2) {
+        return;
+      }
+
+      const topPoints = new Array(count);
+      const bottomPoints = new Array(count);
+      const backTopPoints = new Array(count);
+      let peakHeight = 0;
       let minY = landRect.top;
       let maxY = landRect.top;
-      for (let i = 0; i < mainShape.topPoints.length; i += 1) {
-        if (mainShape.topPoints[i].y < minY) {
-          minY = mainShape.topPoints[i].y;
+
+      for (let k = 0; k < count; k += 1) {
+        const idx = startIdx + k;
+        const u = idx / (this.columns - 1);
+        const x = bounds.left + idx * colStep;
+        const h = this.heights[idx];
+        const shoulder = this.shoulderFactors[idx];
+        const depthScale = clamp(h / capCfg.fullThicknessRefPx, 0, 1);
+
+        if (h > peakHeight) {
+          peakHeight = h;
         }
-      }
-      for (let i = 0; i < mainShape.bottomPoints.length; i += 1) {
-        if (mainShape.bottomPoints[i].y > maxY) {
-          maxY = mainShape.bottomPoints[i].y;
+
+        // Taper height gently down at outer corners and at edges of scooped gaps.
+        let edgeTaper = 1;
+        if (k === 0 && startIdx > 0) {
+          edgeTaper = 0;
+        } else if (k === count - 1 && endIdx < this.columns - 1) {
+          edgeTaper = 0;
+        }
+
+        const effectiveH = h * edgeTaper;
+        const wrapOffset =
+          edgeTaper > 0 ? bounds.wrapDropY * (1 - shoulder) * depthScale : 0;
+        const topY = landRect.top - effectiveH + wrapOffset;
+        const bottomOverlap = Math.max(
+          this.bottomFullOffsets[idx] * depthScale * edgeTaper,
+          capCfg.minCornerThicknessPx * depthScale * edgeTaper - effectiveH + wrapOffset
+        );
+        const bottomY = landRect.top + bottomOverlap;
+
+        topPoints[k] = { x, y: topY };
+        bottomPoints[count - 1 - k] = { x, y: bottomY };
+
+        const shiftedWave =
+          (this._rawWave(u, capCfg, capCfg.backRidgePhaseShift) - this._rawWave(u, capCfg, 0)) /
+          Math.max(1, capCfg.primaryWaveAmpPx + capCfg.secondaryWaveAmpPx);
+        const backExtra =
+          (capCfg.backRidgeBoostPx + Math.max(0, shiftedWave) * capCfg.backRidgeBoostPx) *
+          depthScale *
+          shoulder *
+          edgeTaper;
+        backTopPoints[k] = { x, y: topY - backExtra };
+
+        if (topY < minY) {
+          minY = topY;
+        }
+        if (bottomY > maxY) {
+          maxY = bottomY;
         }
       }
 
-      // 1. Subtle distant back drift behind the front snow silhouette.
-      ctx.save();
-      this._traceCapPath(ctx, backShape.topPoints, mainShape.bottomPoints);
-      ctx.fillStyle = palette.backRidgeColor;
-      ctx.fill();
-      ctx.restore();
+      const traceMain = () => {
+        ctx.beginPath();
+        traceSmoothPoints(ctx, topPoints, true);
+        traceSmoothPoints(ctx, bottomPoints, false);
+        ctx.closePath();
+      };
 
-      // 2. Underside contact shadow cast softly onto the input box.
+      // 1. Subtle distant back drift once snow is thick enough.
+      if (peakHeight >= capCfg.backRidgeMinHeightPx) {
+        ctx.save();
+        ctx.beginPath();
+        traceSmoothPoints(ctx, backTopPoints, true);
+        traceSmoothPoints(ctx, bottomPoints, false);
+        ctx.closePath();
+        ctx.fillStyle = palette.backRidgeColor;
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 2. Soft underside contact shadow onto the chat box.
       ctx.save();
-      this._traceCapPath(ctx, mainShape.topPoints, mainShape.bottomPoints);
+      traceMain();
       ctx.shadowColor = palette.shadowColor;
-      ctx.shadowBlur = capCfg.shadowBlurPx;
+      ctx.shadowBlur = capCfg.shadowBlurPx * clamp(peakHeight / capCfg.fullThicknessRefPx, 0, 1);
       ctx.shadowOffsetX = 0;
       ctx.shadowOffsetY = capCfg.shadowOffsetYPx;
       ctx.fillStyle = palette.bottomColor;
       ctx.fill();
       ctx.restore();
 
-      // 3. Main snow cap fill, sculpted internal shadow wave, and matte grain texture.
+      // 3. Clipped snow body, layered inner drift shadow, and matte grainy texture.
       ctx.save();
-      this._traceCapPath(ctx, mainShape.topPoints, mainShape.bottomPoints);
+      traceMain();
       ctx.clip();
 
+      const gradHeight = Math.max(1, maxY - minY);
       const grad = ctx.createLinearGradient(0, minY, 0, maxY);
       grad.addColorStop(0, palette.topColor);
       grad.addColorStop(capCfg.gradientMidStop, palette.midColor);
       grad.addColorStop(1, palette.bottomColor);
       ctx.fillStyle = grad;
-      ctx.fillRect(bounds.left, minY, bounds.width, maxY - minY);
+      ctx.fillRect(bounds.left + startIdx * colStep, minY, (count - 1) * colStep, gradHeight);
 
-      const shadePoints = new Array(this.columns);
-      const twoPi = Math.PI * 2;
-      for (let i = 0; i < this.columns; i += 1) {
-        const u = i / (this.columns - 1);
-        const x = bounds.left + u * bounds.width;
-        const heightHere = Math.max(0, this.baseHeight[i] + this.extraHeight[i]);
-        const shadeWave =
-          Math.sin(u * twoPi * capCfg.innerShadeWaveCycles + capCfg.innerShadeWavePhase) *
-          capCfg.innerShadeWaveAmpPx;
-        const shadeY = landRect.top - heightHere * capCfg.innerShadeOffsetRatio + shadeWave;
-        shadePoints[i] = { x, y: shadeY };
+      if (peakHeight >= capCfg.innerShadeMinHeightPx) {
+        const shadePoints = new Array(count);
+        for (let k = 0; k < count; k += 1) {
+          const idx = startIdx + k;
+          const u = idx / (this.columns - 1);
+          const x = bounds.left + idx * colStep;
+          const depthScale = clamp(this.heights[idx] / capCfg.fullThicknessRefPx, 0, 1);
+          const shadeWave =
+            Math.sin(u * twoPi * capCfg.innerShadeWaveCycles + capCfg.innerShadeWavePhase) *
+            capCfg.innerShadeWaveAmpPx *
+            depthScale;
+          const shadeY =
+            landRect.top - this.heights[idx] * capCfg.innerShadeOffsetRatio + shadeWave;
+          shadePoints[k] = { x, y: shadeY };
+        }
+        ctx.beginPath();
+        traceSmoothPoints(ctx, shadePoints, true);
+        traceSmoothPoints(ctx, bottomPoints, false);
+        ctx.closePath();
+        ctx.fillStyle = palette.innerShadeColor;
+        ctx.fill();
       }
-      ctx.beginPath();
-      traceSmoothPoints(ctx, shadePoints, true);
-      traceSmoothPoints(ctx, mainShape.bottomPoints, false);
-      ctx.closePath();
-      ctx.fillStyle = palette.innerShadeColor;
-      ctx.fill();
 
-      const pattern = this._getGrainPattern(ctx, capCfg, palette, isDarkMode);
       if (pattern) {
         ctx.globalAlpha = capCfg.grainOpacity;
         ctx.fillStyle = pattern;
-        ctx.fillRect(bounds.left, minY, bounds.width, maxY - minY);
+        ctx.fillRect(bounds.left + startIdx * colStep, minY, (count - 1) * colStep, gradHeight);
         ctx.globalAlpha = 1;
       }
 
       ctx.restore();
 
-      // 4. Crisp subtle rim along top crest and bottom wavy edge.
+      // 4. Delicate crest and bottom edge definition.
       ctx.save();
       ctx.lineJoin = "round";
       ctx.lineCap = "round";
       ctx.lineWidth = capCfg.rimLineWidthPx;
 
       ctx.beginPath();
-      traceSmoothPoints(ctx, mainShape.topPoints, true);
+      traceSmoothPoints(ctx, topPoints, true);
       ctx.strokeStyle = palette.rimColor;
       ctx.stroke();
 
       ctx.beginPath();
-      traceSmoothPoints(ctx, mainShape.bottomPoints, true);
+      traceSmoothPoints(ctx, bottomPoints, true);
       ctx.strokeStyle = palette.bottomEdgeColor;
       ctx.stroke();
       ctx.restore();
@@ -591,204 +647,251 @@
   };
 
   /**
-   * Builds deterministic radial multipliers for a slightly lumpy snowball outline.
+   * Draws original cozy accessories for stacked snowmen (2+ balls):
+   * - Knitted winter beanie with ribbed cuff and fluffy pom-pom
+   * - Pebble eyes with tiny catchlights, playful carrot nose, pebble smile
+   * - Striped warm scarf with swaying tail
+   * - Forked birch/twig arms
+   * - Pebble buttons on lower body ball(s)
    */
-  function createLumpProfile(cfg) {
-    const count = cfg.outlinePoints;
-    const phaseA = Math.random() * Math.PI * 2;
-    const phaseB = Math.random() * Math.PI * 2;
-    const radii = new Array(count);
-    for (let i = 0; i < count; i += 1) {
-      const theta = (i / count) * Math.PI * 2;
-      const bump =
-        Math.sin(theta * cfg.lumpHarmonicA + phaseA) * 0.6 +
-        Math.sin(theta * cfg.lumpHarmonicB + phaseB) * 0.4;
-      radii[i] = 1 + bump * cfg.lumpiness;
-    }
-    return radii;
-  }
-
-  function getBallOutlinePoints(ball) {
-    const n = ball.profile.length;
-    const points = new Array(n);
-    for (let i = 0; i < n; i += 1) {
-      const theta = (i / n) * Math.PI * 2 + ball.angle;
-      const rad = ball.r * ball.profile[i];
-      points[i] = {
-        x: ball.x + Math.cos(theta) * rad,
-        y: ball.y + Math.sin(theta) * rad,
-      };
-    }
-    return points;
-  }
-
-  /**
-   * Draws an original-style snowman's accessories: twig arms, striped scarf,
-   * coal buttons, shiny eyes, carrot nose, and jaunty winter hat.
-   */
-  function drawSnowmanAccessories(ctx, stack, palette) {
-    const count = stack.length;
+  function drawSnowmanAccessories(ctx, unit, ballCfg, elapsedSeconds) {
+    const s = ballCfg.snowman;
+    const count = unit.balls.length;
     if (count < 2) {
       return;
     }
-    const bottom = stack[0];
-    const head = stack[count - 1];
-    const torso = count >= 3 ? stack[1] : bottom;
 
-    // 1. Stick arms on torso ball.
-    const armY = torso.y - torso.r * 0.1;
-    const armReach = torso.r * 1.65;
+    const head = unit.balls[count - 1];
+    const body = unit.balls[count - 2];
+    const hr = head.radius;
+    const br = body.radius;
+
+    // 1. Forked twig arms behind/beside body ball.
     ctx.save();
-    ctx.strokeStyle = palette.armColor;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
-    ctx.lineWidth = Math.max(2, torso.r * 0.14);
+    for (const side of [-1, 1]) {
+      const startX = body.x + side * br * 0.78;
+      const startY = body.y - br * 0.12;
+      const elbowX = startX + side * br * 0.58;
+      const elbowY = startY - br * 0.28;
+      const tipX = elbowX + side * br * 0.42;
+      const tipY = elbowY - br * 0.34;
 
-    // Left arm + twig fork.
-    ctx.beginPath();
-    ctx.moveTo(torso.x - torso.r * 0.85, armY);
-    ctx.lineTo(torso.x - armReach, armY - torso.r * 0.48);
-    ctx.moveTo(torso.x - torso.r * 1.32, armY - torso.r * 0.28);
-    ctx.lineTo(torso.x - torso.r * 1.52, armY - torso.r * 0.72);
-    ctx.moveTo(torso.x - torso.r * 1.32, armY - torso.r * 0.28);
-    ctx.lineTo(torso.x - torso.r * 1.68, armY - torso.r * 0.24);
-    ctx.stroke();
+      ctx.strokeStyle = s.twigColor;
+      ctx.lineWidth = Math.max(1.5, br * 0.12);
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.quadraticCurveTo(elbowX, elbowY + br * 0.08, tipX, tipY);
+      ctx.stroke();
 
-    // Right arm + twig fork.
-    ctx.beginPath();
-    ctx.moveTo(torso.x + torso.r * 0.85, armY);
-    ctx.lineTo(torso.x + armReach, armY - torso.r * 0.48);
-    ctx.moveTo(torso.x + torso.r * 1.32, armY - torso.r * 0.28);
-    ctx.lineTo(torso.x + torso.r * 1.52, armY - torso.r * 0.72);
-    ctx.moveTo(torso.x + torso.r * 1.32, armY - torso.r * 0.28);
-    ctx.lineTo(torso.x + torso.r * 1.68, armY - torso.r * 0.24);
-    ctx.stroke();
+      // Forked twig fingers.
+      ctx.lineWidth = Math.max(1, br * 0.08);
+      ctx.beginPath();
+      ctx.moveTo(elbowX + side * br * 0.2, elbowY - br * 0.14);
+      ctx.lineTo(elbowX + side * br * 0.46, elbowY - br * 0.02);
+      ctx.moveTo(elbowX + side * br * 0.26, elbowY - br * 0.2);
+      ctx.lineTo(elbowX + side * br * 0.24, elbowY - br * 0.48);
+      ctx.stroke();
+    }
     ctx.restore();
 
-    // 2. Coal buttons on torso (3-ball stacks get 2 classic buttons).
-    if (count >= 3) {
-      ctx.save();
-      ctx.fillStyle = palette.buttonColor;
-      const btnR = Math.max(1.8, torso.r * 0.12);
-      ctx.beginPath();
-      ctx.arc(torso.x, torso.y - torso.r * 0.12, btnR, 0, Math.PI * 2);
-      ctx.arc(torso.x, torso.y + torso.r * 0.34, btnR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
-
-    // 3. Cozy striped scarf around the neck between head and torso.
-    const neckY = head.y + head.r * 0.78;
-    const scarfW = head.r * 1.55;
-    const scarfH = Math.max(5, head.r * 0.38);
+    // 2. Pebble buttons on all body balls below the head.
     ctx.save();
-    traceRoundedRect(ctx, head.x - scarfW / 2, neckY - scarfH / 2, scarfW, scarfH, scarfH / 2);
-    ctx.fillStyle = palette.scarfMain;
+    ctx.fillStyle = s.buttonColor;
+    for (let i = 0; i < count - 1; i += 1) {
+      const seg = unit.balls[i];
+      const btnCount = i === count - 2 ? 2 : 3;
+      const btnRadius = Math.max(1.5, seg.radius * 0.1);
+      for (let b = 0; b < btnCount; b += 1) {
+        const offsetNorm = (b - (btnCount - 1) / 2) * 0.42;
+        ctx.beginPath();
+        ctx.arc(seg.x, seg.y + seg.radius * (offsetNorm + 0.14), btnRadius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+
+    // 3. Warm striped winter scarf tucked into the neck seam with fluttering tail.
+    const neckY = (head.y + head.radius * 0.72 + (body.y - body.radius * 0.72)) / 2;
+    const scarfWidth = hr * 1.92;
+    const scarfHeight = Math.max(5, hr * 0.44);
+    const sway = Math.sin(elapsedSeconds * s.scarfWaveSpeed + unit.id) * s.scarfWaveAmpRad;
+
+    ctx.save();
+    // Tail hanging to the right.
+    ctx.save();
+    ctx.translate(head.x + hr * 0.48, neckY + scarfHeight * 0.25);
+    ctx.rotate(sway + 0.16);
+    const tailW = Math.max(5, hr * 0.42);
+    const tailH = hr * 1.15;
+    traceRoundedRect(ctx, -tailW / 2, 0, tailW, tailH, tailW * 0.35);
+    ctx.fillStyle = s.scarfColor;
     ctx.fill();
+    ctx.fillStyle = s.scarfStripeColor;
+    ctx.fillRect(-tailW / 2, tailH * 0.34, tailW, Math.max(2, tailH * 0.15));
+    ctx.fillRect(-tailW / 2, tailH * 0.68, tailW, Math.max(2, tailH * 0.15));
+    ctx.restore();
 
-    // Scarf stripes.
-    ctx.strokeStyle = palette.scarfStripe;
-    ctx.lineWidth = Math.max(1.4, scarfH * 0.24);
-    ctx.beginPath();
-    ctx.moveTo(head.x - scarfW * 0.28, neckY - scarfH * 0.42);
-    ctx.lineTo(head.x - scarfW * 0.28, neckY + scarfH * 0.42);
-    ctx.moveTo(head.x + scarfW * 0.22, neckY - scarfH * 0.42);
-    ctx.lineTo(head.x + scarfW * 0.22, neckY + scarfH * 0.42);
-    ctx.stroke();
-
-    // Trailing scarf tail on the right.
+    // Main neck wrap.
     traceRoundedRect(
       ctx,
-      head.x + head.r * 0.28,
-      neckY,
-      Math.max(5, scarfH * 0.85),
-      head.r * 0.95,
-      Math.max(2, scarfH * 0.35)
+      head.x - scarfWidth / 2,
+      neckY - scarfHeight / 2,
+      scarfWidth,
+      scarfHeight,
+      scarfHeight * 0.45
     );
-    ctx.fillStyle = palette.scarfMain;
+    ctx.fillStyle = s.scarfColor;
     ctx.fill();
-    ctx.strokeStyle = palette.scarfStripe;
-    ctx.beginPath();
-    ctx.moveTo(head.x + head.r * 0.34, neckY + head.r * 0.68);
-    ctx.lineTo(head.x + head.r * 0.28 + Math.max(5, scarfH * 0.85) - 2, neckY + head.r * 0.68);
-    ctx.stroke();
+
+    ctx.save();
+    ctx.clip();
+    ctx.fillStyle = s.scarfShadeColor;
+    ctx.fillRect(
+      head.x - scarfWidth / 2,
+      neckY + scarfHeight * 0.12,
+      scarfWidth,
+      scarfHeight * 0.4
+    );
+    ctx.fillStyle = s.scarfStripeColor;
+    const stripeCount = 3;
+    const stripeGap = scarfWidth / (stripeCount + 1);
+    for (let i = 1; i <= stripeCount; i += 1) {
+      ctx.fillRect(
+        head.x - scarfWidth / 2 + stripeGap * i - 2,
+        neckY - scarfHeight / 2,
+        Math.max(2, hr * 0.16),
+        scarfHeight
+      );
+    }
+    ctx.restore();
     ctx.restore();
 
-    // 4. Eyes with tiny sparkle highlights.
-    const eyeY = head.y - head.r * 0.16;
-    const eyeOffsetX = head.r * 0.34;
-    const eyeR = Math.max(1.8, head.r * 0.12);
-    ctx.save();
-    ctx.fillStyle = palette.eyeColor;
-    ctx.beginPath();
-    ctx.arc(head.x - eyeOffsetX, eyeY, eyeR, 0, Math.PI * 2);
-    ctx.arc(head.x + eyeOffsetX, eyeY, eyeR, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = palette.eyeHighlight;
-    ctx.beginPath();
-    ctx.arc(head.x - eyeOffsetX - eyeR * 0.25, eyeY - eyeR * 0.25, eyeR * 0.35, 0, Math.PI * 2);
-    ctx.arc(head.x + eyeOffsetX - eyeR * 0.25, eyeY - eyeR * 0.25, eyeR * 0.35, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+    // 4. Face: expressive pebble eyes, subtle smile pebbles, playful carrot nose.
+    const eyeY = head.y - hr * 0.14;
+    const eyeOffsetX = hr * 0.34;
+    const eyeR = Math.max(1.5, hr * 0.13);
 
-    // 5. Carrot nose pointing gently to the right.
-    const noseY = head.y + head.r * 0.1;
-    const noseLen = head.r * 0.9;
-    const noseHalfH = Math.max(2, head.r * 0.17);
     ctx.save();
+    for (const side of [-1, 1]) {
+      const ex = head.x + side * eyeOffsetX;
+      ctx.fillStyle = s.eyeColor;
+      ctx.beginPath();
+      ctx.arc(ex, eyeY, eyeR * (side === 1 ? 1.05 : 0.95), 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = s.eyeHighlightColor;
+      ctx.beginPath();
+      ctx.arc(ex - eyeR * 0.28, eyeY - eyeR * 0.3, Math.max(0.6, eyeR * 0.32), 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Subtle pebble smile.
+    ctx.fillStyle = s.mouthColor;
+    const mouthDots = 5;
+    for (let m = 0; m < mouthDots; m += 1) {
+      const t = (m / (mouthDots - 1)) * 2 - 1;
+      const mx = head.x + t * hr * 0.34;
+      const my = head.y + hr * 0.44 - Math.pow(Math.abs(t), 1.8) * hr * 0.11;
+      ctx.beginPath();
+      ctx.arc(mx, my, Math.max(0.9, hr * 0.065), 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Tapered orange carrot nose.
+    const noseLen = hr * 0.92;
+    const noseBaseR = Math.max(2.2, hr * 0.19);
+    const noseY = head.y + hr * 0.08;
     ctx.beginPath();
-    ctx.moveTo(head.x, noseY - noseHalfH);
-    ctx.lineTo(head.x + noseLen, noseY - noseHalfH * 0.18);
-    ctx.lineTo(head.x, noseY + noseHalfH);
+    ctx.moveTo(head.x - noseBaseR * 0.2, noseY - noseBaseR);
+    ctx.lineTo(head.x + noseLen, noseY + noseBaseR * 0.32);
+    ctx.lineTo(head.x - noseBaseR * 0.2, noseY + noseBaseR);
+    ctx.quadraticCurveTo(head.x - noseBaseR * 0.85, noseY, head.x - noseBaseR * 0.2, noseY - noseBaseR);
     ctx.closePath();
-    ctx.fillStyle = palette.noseColor;
+    ctx.fillStyle = s.carrotColor;
     ctx.fill();
-    ctx.strokeStyle = palette.noseHighlight;
-    ctx.lineWidth = Math.max(1, noseHalfH * 0.3);
+
+    // Carrot underside shade + fine ridge marks.
+    ctx.save();
+    ctx.clip();
+    ctx.fillStyle = s.carrotShadeColor;
+    ctx.fillRect(head.x - noseBaseR, noseY + noseBaseR * 0.15, noseLen + noseBaseR * 2, noseBaseR);
+    ctx.strokeStyle = s.carrotLineColor;
+    ctx.lineWidth = Math.max(0.8, hr * 0.05);
     ctx.beginPath();
-    ctx.moveTo(head.x + noseLen * 0.12, noseY - noseHalfH * 0.32);
-    ctx.lineTo(head.x + noseLen * 0.72, noseY - noseHalfH * 0.14);
+    ctx.moveTo(head.x + noseLen * 0.28, noseY - noseBaseR * 0.4);
+    ctx.lineTo(head.x + noseLen * 0.28, noseY + noseBaseR * 0.45);
+    ctx.moveTo(head.x + noseLen * 0.58, noseY - noseBaseR * 0.15);
+    ctx.lineTo(head.x + noseLen * 0.58, noseY + noseBaseR * 0.45);
     ctx.stroke();
     ctx.restore();
+    ctx.restore();
 
-    // 6. Jaunty winter hat sitting slightly tilted on the head.
+    // 5. Original tilted knitted winter beanie with ribbed cuff and fluffy pom-pom.
     ctx.save();
-    ctx.translate(head.x, head.y - head.r * 0.72);
-    ctx.rotate(-0.1);
-    const brimW = head.r * 1.95;
-    const brimH = Math.max(4, head.r * 0.28);
-    const crownW = head.r * 1.2;
-    const crownH = head.r * 0.95;
-    const bandH = Math.max(3, crownH * 0.22);
+    ctx.translate(head.x, head.y - hr * 0.66);
+    ctx.rotate(s.tiltRadians);
 
-    traceRoundedRect(ctx, -crownW / 2, -crownH, crownW, crownH + 1, crownW * 0.14);
-    ctx.fillStyle = palette.hatCrown;
+    const crownW = hr * 1.56;
+    const crownH = hr * 0.92;
+    const cuffH = Math.max(5, hr * 0.36);
+    const cuffW = hr * 1.72;
+
+    // Beanie dome.
+    ctx.beginPath();
+    ctx.moveTo(-crownW / 2, 0);
+    ctx.quadraticCurveTo(-crownW / 2, -crownH * 1.12, 0, -crownH);
+    ctx.quadraticCurveTo(crownW / 2, -crownH * 1.12, crownW / 2, 0);
+    ctx.closePath();
+    ctx.fillStyle = s.beanieColor;
     ctx.fill();
 
-    ctx.fillStyle = palette.hatBand;
-    ctx.fillRect(-crownW / 2, -bandH - 1, crownW, bandH);
-
-    traceRoundedRect(ctx, -brimW / 2, -brimH / 2, brimW, brimH, brimH / 2);
-    ctx.fillStyle = palette.hatBrim;
+    ctx.save();
+    ctx.clip();
+    ctx.fillStyle = s.beanieShadeColor;
+    ctx.beginPath();
+    ctx.arc(crownW * 0.28, -crownH * 0.32, crownW * 0.56, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
+
+    // Fluffy pom-pom perched on top.
+    ctx.fillStyle = s.pomPomColor;
+    ctx.beginPath();
+    ctx.arc(0, -crownH - hr * 0.14, Math.max(3, hr * 0.26), 0, Math.PI * 2);
+    ctx.fill();
+
+    // Folded ribbed cuff band.
+    traceRoundedRect(ctx, -cuffW / 2, -cuffH * 0.48, cuffW, cuffH, cuffH * 0.42);
+    ctx.fillStyle = s.beanieCuffColor;
+    ctx.fill();
+
+    ctx.strokeStyle = s.beanieRibColor;
+    ctx.lineWidth = Math.max(1, hr * 0.06);
+    const ribs = 7;
+    for (let r = 1; r < ribs; r += 1) {
+      const rx = -cuffW / 2 + (cuffW / ribs) * r;
+      ctx.beginPath();
+      ctx.moveTo(rx, -cuffH * 0.4);
+      ctx.lineTo(rx, cuffH * 0.44);
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
   /**
-   * Winter season: falling snow, cursor wind, sculpted wavy snow cap,
-   * lumpy snowballs, rounded-box collisions, snowmen stacking, and powder bursts.
+   * Winter season: falling snow, cursor-as-wind, dynamic scoopable snow cap,
+   * slightly lumpy rolling snowballs, stacking snowmen, and powder bursts.
    */
   const winterSeason = {
     flakes: [],
-    balls: [],
+    units: [],
     powder: [],
+    nextUnitId: 1,
     targetCount: 0,
     elapsedSeconds: 0,
     sprite: null,
-    nextBallId: 1,
-    nextStackId: 1,
-    maxBallSizeOverride: null,
-    maxBallsOverride: null,
+    overrides: {},
 
     // Active drag state.
     drag: null,
@@ -798,13 +901,16 @@
       if (!this.sprite) {
         this.sprite = createFlakeSprite(cfg);
       }
+      if (env && env.overrides) {
+        this.overrides = env.overrides;
+      }
       this.targetCount = Math.max(0, this.targetCount);
       this._syncFlakeCount(env);
     },
 
     reset() {
       this.flakes = [];
-      this.balls = [];
+      this.units = [];
       this.powder = [];
       this.drag = null;
       this.elapsedSeconds = 0;
@@ -812,53 +918,17 @@
     },
 
     clearSnowballs() {
-      this.balls = [];
+      this.units = [];
       this.powder = [];
       this.drag = null;
-    },
-
-    applyOptions(options) {
-      if (!options) {
-        return;
-      }
-      if (typeof options.maxBallSize === "number") {
-        this.maxBallSizeOverride = options.maxBallSize;
-        for (let i = 0; i < this.balls.length; i += 1) {
-          if (this.balls[i].r > this.maxBallSizeOverride) {
-            this.balls[i].r = this.maxBallSizeOverride;
-          }
-        }
-      }
-      if (typeof options.maxBalls === "number") {
-        this.maxBallsOverride = Math.max(0, Math.round(options.maxBalls));
-        while (this.balls.length > this.maxBallsOverride) {
-          const removed = this.balls.shift();
-          if (removed && removed.stackId !== null) {
-            this._reindexStack(removed.stackId);
-          }
-        }
-      }
-    },
-
-    _getBallCfg(env) {
-      const base = env.config.snowballs;
-      return {
-        ...base,
-        maxBallSize: this.maxBallSizeOverride !== null ? this.maxBallSizeOverride : base.maxBallSize,
-        maxBalls: this.maxBallsOverride !== null ? this.maxBallsOverride : base.maxBalls,
-      };
     },
 
     getSnowCap() {
       return snowCap;
     },
 
-    getBalls() {
-      return this.balls;
-    },
-
-    getPowderCount() {
-      return this.powder.length;
+    getUnits() {
+      return this.units;
     },
 
     setAmount(count, env) {
@@ -866,289 +936,295 @@
       this._syncFlakeCount(env);
     },
 
-    _createBall(x, y, radius, ballCfg) {
-      const ball = {
-        id: this.nextBallId++,
-        x,
-        y,
-        r: Math.min(radius, ballCfg.maxBallSize),
-        vx: 0,
-        vy: 0,
-        angle: Math.random() * Math.PI * 2,
-        profile: createLumpProfile(ballCfg),
-        stackId: null,
-        stackIndex: 0,
-        grounded: false,
-      };
-      this.balls.push(ball);
-      return ball;
+    setOverrides(overrides, env) {
+      this.overrides = Object.assign({}, overrides || {});
+      const cfg = env.config.winter.snowballs;
+      const maxSize = this._getMaxBallSize(cfg);
+      const maxBalls = this._getMaxBalls(cfg);
+
+      // Clamp existing ball sizes down smoothly if the user lowered maxBallSize.
+      for (let u = 0; u < this.units.length; u += 1) {
+        const unit = this.units[u];
+        for (let i = 0; i < unit.balls.length; i += 1) {
+          if (unit.balls[i].radius > maxSize) {
+            unit.balls[i].radius = maxSize;
+          }
+        }
+        this._alignStack(unit, cfg);
+      }
+
+      // Trim excess oldest units if user lowered maxBalls.
+      while (this._totalBallCount() > maxBalls && this.units.length > 0) {
+        const removed = this.units.shift();
+        if (this.drag && this.drag.unit === removed) {
+          this.drag = null;
+        }
+      }
     },
 
-    _spawnPowder(x, y, radius, ballCfg) {
+    _getMaxBallSize(ballCfg) {
+      return typeof this.overrides.maxBallSize === "number"
+        ? clamp(this.overrides.maxBallSize, ballCfg.maxBallSizeMin, ballCfg.maxBallSizeMax)
+        : ballCfg.maxBallSize;
+    },
+
+    _getMaxBalls(ballCfg) {
+      return typeof this.overrides.maxBalls === "number"
+        ? Math.round(clamp(this.overrides.maxBalls, ballCfg.maxBallsMin, ballCfg.maxBallsMax))
+        : ballCfg.maxBalls;
+    },
+
+    _totalBallCount() {
+      let total = 0;
+      for (let i = 0; i < this.units.length; i += 1) {
+        total += this.units[i].balls.length;
+      }
+      return total;
+    },
+
+    _createBall(x, y, radius) {
+      return {
+        x,
+        y,
+        radius,
+        rotation: Math.random() * Math.PI * 2,
+        omega: 0,
+        lobePhaseA: Math.random() * Math.PI * 2,
+        lobePhaseB: Math.random() * Math.PI * 2,
+      };
+    },
+
+    _createUnit(balls, vx, vy, cooldown) {
+      const unit = {
+        id: this.nextUnitId,
+        balls,
+        vx: vx || 0,
+        vy: vy || 0,
+        grounded: false,
+        cooldown: cooldown || 0,
+      };
+      this.nextUnitId += 1;
+      return unit;
+    },
+
+    _alignStack(unit, ballCfg) {
+      if (unit.balls.length < 2) {
+        return;
+      }
+      const base = unit.balls[0];
+      for (let i = 1; i < unit.balls.length; i += 1) {
+        const below = unit.balls[i - 1];
+        const curr = unit.balls[i];
+        curr.x = base.x;
+        curr.y = below.y - (below.radius + curr.radius) * (1 - ballCfg.stackOverlapRatio);
+      }
+    },
+
+    _spawnPowder(x, y, radius, baseVx, baseVy, ballCfg) {
       const count = Math.round(randomBetween(ballCfg.powderCountMin, ballCfg.powderCountMax));
       for (let i = 0; i < count; i += 1) {
-        if (this.powder.length >= ballCfg.powderMaxParticles) {
-          this.powder.shift();
-        }
         const angle = Math.random() * Math.PI * 2;
-        const speed = randomBetween(ballCfg.powderMinSpeed, ballCfg.powderMaxSpeed);
-        const life = randomBetween(ballCfg.powderMinLife, ballCfg.powderMaxLife);
+        const speed = randomBetween(ballCfg.powderSpeedMin, ballCfg.powderSpeedMax);
+        const life = randomBetween(ballCfg.powderLifeMinSeconds, ballCfg.powderLifeMaxSeconds);
         this.powder.push({
-          x: x + Math.cos(angle) * Math.random() * radius * 0.6,
-          y: y + Math.sin(angle) * Math.random() * radius * 0.6,
-          vx: Math.cos(angle) * speed,
-          vy: Math.sin(angle) * speed - speed * 0.25,
-          r: randomBetween(ballCfg.powderMinRadius, ballCfg.powderMaxRadius),
+          x: x + Math.cos(angle) * Math.random() * radius * 0.65,
+          y: y + Math.sin(angle) * Math.random() * radius * 0.65,
+          vx: Math.cos(angle) * speed + baseVx * 0.25,
+          vy: Math.sin(angle) * speed - ballCfg.powderUpwardBiasPx + baseVy * 0.15,
+          radius: randomBetween(ballCfg.powderMinRadius, ballCfg.powderMaxRadius),
           age: 0,
           life,
+          phase: Math.random() * Math.PI * 2,
         });
       }
     },
 
-    _getStackMembers(stackId) {
-      if (stackId === null) {
-        return [];
+    _burstUnit(unit, ballCfg) {
+      for (let i = 0; i < unit.balls.length; i += 1) {
+        const b = unit.balls[i];
+        this._spawnPowder(b.x, b.y, b.radius, unit.vx, unit.vy, ballCfg);
       }
-      const members = [];
-      for (let i = 0; i < this.balls.length; i += 1) {
-        if (this.balls[i].stackId === stackId) {
-          members.push(this.balls[i]);
-        }
-      }
-      members.sort((a, b) => a.stackIndex - b.stackIndex);
-      return members;
-    },
-
-    _reindexStack(stackId) {
-      const members = this._getStackMembers(stackId);
-      if (members.length <= 1) {
-        for (let i = 0; i < members.length; i += 1) {
-          members[i].stackId = null;
-          members[i].stackIndex = 0;
-        }
-        return;
-      }
-      for (let i = 0; i < members.length; i += 1) {
-        members[i].stackIndex = i;
-      }
-    },
-
-    _detachBallFromStack(ball) {
-      if (ball.stackId === null) {
-        return;
-      }
-      const oldStackId = ball.stackId;
-      ball.stackId = null;
-      ball.stackIndex = 0;
-      this._reindexStack(oldStackId);
-    },
-
-    _removeBall(ball, burst, ballCfg) {
-      const idx = this.balls.indexOf(ball);
-      if (idx === -1) {
-        return;
-      }
-      const oldStackId = ball.stackId;
-      this.balls.splice(idx, 1);
-      if (oldStackId !== null) {
-        this._reindexStack(oldStackId);
-      }
-      if (burst) {
-        this._spawnPowder(ball.x, ball.y, ball.r, ballCfg);
-      }
-      if (this.drag && this.drag.balls && this.drag.balls.indexOf(ball) !== -1) {
+      if (this.drag && this.drag.unit === unit) {
         this.drag = null;
       }
     },
 
-    _tryStackBall(movingBall, targetBall, ballCfg) {
-      if (movingBall.stackId !== null) {
-        return false;
+    _removeUnit(unit) {
+      const idx = this.units.indexOf(unit);
+      if (idx !== -1) {
+        this.units.splice(idx, 1);
       }
-      const targetStack = targetBall.stackId !== null
-        ? this._getStackMembers(targetBall.stackId)
-        : [targetBall];
-      if (targetStack.length >= ballCfg.maxStackSize) {
-        return false;
+      if (this.drag && this.drag.unit === unit) {
+        this.drag = null;
       }
-      const topBall = targetStack[targetStack.length - 1];
-      if (movingBall.y >= topBall.y) {
-        return false;
-      }
-      const maxOffsetX = (movingBall.r + topBall.r) * ballCfg.stackAlignRatio;
-      if (Math.abs(movingBall.x - topBall.x) > maxOffsetX) {
-        return false;
-      }
-      const relSpeed = Math.hypot(movingBall.vx - topBall.vx, movingBall.vy - topBall.vy);
-      if (relSpeed > ballCfg.stackMaxDropSpeed) {
-        return false;
-      }
-      const stackId = topBall.stackId !== null ? topBall.stackId : this.nextStackId++;
-      if (topBall.stackId === null) {
-        topBall.stackId = stackId;
-        topBall.stackIndex = 0;
-      }
-      movingBall.stackId = stackId;
-      movingBall.stackIndex = targetStack.length;
-      movingBall.vx = topBall.vx;
-      movingBall.vy = topBall.vy;
-      movingBall.x = topBall.x;
-      movingBall.y = topBall.y - (topBall.r + movingBall.r) * (1 - ballCfg.stackOverlapRatio);
-      return true;
     },
 
-    // --- Pointer handlers called by Engine only when interacting ---
+    _growBallFromSnow(ball, consumedArea, ballCfg) {
+      if (consumedArea <= 0) {
+        return;
+      }
+      const maxSize = this._getMaxBallSize(ballCfg);
+      if (ball.radius >= maxSize) {
+        return;
+      }
+      const newRadius = Math.sqrt(
+        ball.radius * ball.radius + (consumedArea * ballCfg.growthRate) / Math.PI
+      );
+      ball.radius = Math.min(maxSize, newRadius);
+    },
 
-    onPointerDown(x, y, env) {
-      const ballCfg = this._getBallCfg(env);
+    handlePointerDown(x, y, env) {
+      const winterCfg = env.config.winter;
+      const capCfg = winterCfg.snowCap;
+      const ballCfg = winterCfg.snowballs;
       const landRect = env.layout && env.layout.landRect ? env.layout.landRect : null;
-      const capCfg = env.config.winter.snowCap;
 
-      // 1. Check balls top-to-bottom (so grabbing the top ball of a snowman wins).
-      for (let i = this.balls.length - 1; i >= 0; i -= 1) {
-        const ball = this.balls[i];
-        const dist = Math.hypot(x - ball.x, y - ball.y);
-        if (dist <= ball.r) {
-          if (ball.stackId !== null) {
-            const members = this._getStackMembers(ball.stackId);
-            if (ball.stackIndex === 0 && members.length > 1) {
-              // Grab bottom ball -> drag the whole snowman together.
-              for (let m = 0; m < members.length; m += 1) {
-                members[m].vx = 0;
-                members[m].vy = 0;
-              }
+      // 1. Check existing balls/snowmen first (front-to-back, top-to-bottom within a stack).
+      for (let u = this.units.length - 1; u >= 0; u -= 1) {
+        const unit = this.units[u];
+        for (let i = unit.balls.length - 1; i >= 0; i -= 1) {
+          const b = unit.balls[i];
+          const hitRadius = b.radius + ballCfg.hitPaddingPx;
+          if (Math.hypot(x - b.x, y - b.y) <= hitRadius) {
+            if (i === 0) {
+              // Dragging the bottom ball moves the entire snowman/ball.
+              unit.vx = 0;
+              unit.vy = 0;
+              unit.grounded = false;
               this.drag = {
-                kind: "stack",
-                balls: members,
-                primary: ball,
-                offsets: members.map((m) => ({ dx: m.x - x, dy: m.y - y })),
-                lastX: x,
-                lastY: y,
-                rollingOnCap: false,
+                unit,
+                offsetX: b.x - x,
+                offsetY: b.y - y,
+                lastX: b.x,
+                lastY: b.y,
+                scoopedFromCap: false,
               };
               return true;
             }
-            // Grab top (or upper) ball -> peel it off the stack.
-            this._detachBallFromStack(ball);
+            // Dragging the top (or upper) ball detaches it from the stack below.
+            const detachedBalls = unit.balls.splice(i);
+            const detachedUnit = this._createUnit(detachedBalls, 0, 0, ballCfg.stackCooldownSeconds);
+            unit.cooldown = ballCfg.stackCooldownSeconds;
+            this.units.push(detachedUnit);
+            const head = detachedBalls[0];
+            this.drag = {
+              unit: detachedUnit,
+              offsetX: head.x - x,
+              offsetY: head.y - y,
+              lastX: head.x,
+              lastY: head.y,
+              scoopedFromCap: false,
+            };
+            return true;
           }
-
-          ball.vx = 0;
-          ball.vy = 0;
-          this.drag = {
-            kind: "ball",
-            balls: [ball],
-            primary: ball,
-            offsets: [{ dx: 0, dy: 0 }],
-            lastX: x,
-            lastY: y,
-            rollingOnCap: false,
-          };
-          return true;
         }
       }
 
-      // 2. Check snow cap -> scoop a new snowball and carve the cap.
-      if (
-        landRect &&
-        this.balls.length < ballCfg.maxBalls &&
-        snowCap.containsPoint(x, y, landRect, capCfg, ballCfg.capPickupPaddingY)
-      ) {
-        snowCap.carve(x, ballCfg.capCarveDepth, ballCfg.capCarveSpreadColumns, landRect, capCfg);
-        const surfaceY = snowCap.surfaceYAt(x, landRect, capCfg);
-        const ball = this._createBall(x, surfaceY - ballCfg.startRadius * 0.5, ballCfg.startRadius, ballCfg);
-        this.drag = {
-          kind: "ball",
-          balls: [ball],
-          primary: ball,
-          offsets: [{ dx: 0, dy: 0 }],
-          lastX: x,
-          lastY: y,
-          rollingOnCap: true,
-        };
-        return true;
+      // 2. Otherwise check if grabbing the snow cap to scoop a brand-new snowball.
+      if (landRect && this._totalBallCount() < this._getMaxBalls(ballCfg)) {
+        const bounds = snowCap._getBounds(landRect, capCfg);
+        if (x >= bounds.left && x <= bounds.right) {
+          const localH = snowCap.heightAt(x, landRect, capCfg);
+          const surfaceY = landRect.top - localH;
+          if (
+            localH >= capCfg.minPickupHeightPx &&
+            y >= surfaceY - capCfg.pickupExtraHitTopPx &&
+            y <= landRect.top + capCfg.pickupExtraHitBottomPx
+          ) {
+            const consumedArea = snowCap.consume(
+              x,
+              ballCfg.minBallRadius,
+              capCfg.pickupScoopMaxPx,
+              landRect,
+              capCfg
+            );
+            const ball = this._createBall(x, Math.min(y, surfaceY), ballCfg.minBallRadius);
+            this._growBallFromSnow(ball, consumedArea, ballCfg);
+            const unit = this._createUnit([ball], 0, 0, 0);
+            this.units.push(unit);
+            this.drag = {
+              unit,
+              offsetX: 0,
+              offsetY: 0,
+              lastX: ball.x,
+              lastY: ball.y,
+              scoopedFromCap: true,
+            };
+            return true;
+          }
+        }
       }
 
       return false;
     },
 
-    onPointerMove(x, y, env) {
+    handlePointerMove(x, y, env) {
       if (!this.drag) {
         return;
       }
-      const ballCfg = this._getBallCfg(env);
+      const winterCfg = env.config.winter;
+      const capCfg = winterCfg.snowCap;
+      const ballCfg = winterCfg.snowballs;
       const landRect = env.layout && env.layout.landRect ? env.layout.landRect : null;
-      const capCfg = env.config.winter.snowCap;
+      const unit = this.drag.unit;
+      const base = unit.balls[0];
 
-      const dx = x - this.drag.lastX;
-      const dy = y - this.drag.lastY;
-      this.drag.lastX = x;
-      this.drag.lastY = y;
+      const targetX = x + this.drag.offsetX;
+      const targetY = y + this.drag.offsetY;
+      const dx = targetX - this.drag.lastX;
 
-      if (this.drag.kind === "stack") {
-        for (let i = 0; i < this.drag.balls.length; i += 1) {
-          const b = this.drag.balls[i];
-          const off = this.drag.offsets[i];
-          b.x = x + off.dx;
-          b.y = y + off.dy;
-          b.vx = 0;
-          b.vy = 0;
-        }
-        return;
-      }
+      base.x = targetX;
+      base.y = targetY;
 
-      const ball = this.drag.primary;
-      ball.x = x;
-      ball.y = y;
-      ball.vx = 0;
-      ball.vy = 0;
-
-      // Rotate and grow while rolling along the snow cap!
-      const moveDist = Math.hypot(dx, dy);
-      if (landRect && moveDist > 0) {
-        const capBoundsLeft = landRect.left - capCfg.cornerOverhangPx;
-        const capBoundsRight = landRect.right + capCfg.cornerOverhangPx;
-        const overCapX = x >= capBoundsLeft && x <= capBoundsRight;
-        const surfaceY = snowCap.surfaceYAt(x, landRect, capCfg);
-        const nearCapY = Math.abs(y - surfaceY) <= ballCfg.capRollToleranceY + ball.r;
-        if (overCapX && nearCapY) {
-          this.drag.rollingOnCap = true;
-          ball.angle += (dx / Math.max(1, ball.r)) * ballCfg.spinRollRatio;
-          if (ball.r < ballCfg.maxBallSize) {
-            ball.r = Math.min(ballCfg.maxBallSize, ball.r + Math.abs(dx) * ballCfg.growthRate);
-            snowCap.carve(
-              x,
-              Math.abs(dx) * ballCfg.capRollCarveFactor,
-              ballCfg.capCarveSpreadColumns,
+      // Rolling a single ball along the snow cap consumes snow and grows it.
+      if (unit.balls.length === 1 && landRect) {
+        const bounds = snowCap._getBounds(landRect, capCfg);
+        if (base.x >= bounds.left && base.x <= bounds.right) {
+          const surfaceY = snowCap.surfaceYAt(base.x, landRect, capCfg);
+          const nearCap =
+            base.y + base.radius >= surfaceY - capCfg.rollContactHeightSlackPx &&
+            base.y - base.radius <= landRect.top + capCfg.pickupExtraHitBottomPx;
+          if (nearCap && Math.abs(dx) >= ballCfg.dragRollConsumeMinPx) {
+            base.rotation += dx / base.radius;
+            const rollRatio = clamp(Math.abs(dx) / Math.max(1, base.radius), 0, 1);
+            const consumedArea = snowCap.consume(
+              base.x,
+              base.radius,
+              capCfg.pickupScoopMaxPx * rollRatio,
               landRect,
               capCfg
             );
+            this._growBallFromSnow(base, consumedArea, ballCfg);
           }
-        } else {
-          this.drag.rollingOnCap = false;
         }
       }
+
+      this._alignStack(unit, ballCfg);
+      this.drag.lastX = base.x;
+      this.drag.lastY = base.y;
     },
 
-    onPointerUp(x, y, vx, vy, env) {
+    handlePointerUp(x, y, vx, vy, env) {
       if (!this.drag) {
         return;
       }
-      const ballCfg = this._getBallCfg(env);
+      const ballCfg = env.config.winter.snowballs;
+      const unit = this.drag.unit;
       const speed = Math.hypot(vx, vy);
-      const scale = speed > ballCfg.maxThrowSpeed ? ballCfg.maxThrowSpeed / speed : 1;
-      const throwVx = vx * ballCfg.throwVelocityScale * scale;
-      const throwVy = vy * ballCfg.throwVelocityScale * scale;
-
-      for (let i = 0; i < this.drag.balls.length; i += 1) {
-        const b = this.drag.balls[i];
-        b.vx = throwVx;
-        b.vy = throwVy;
+      if (speed > ballCfg.maxThrowSpeed) {
+        const scale = ballCfg.maxThrowSpeed / speed;
+        unit.vx = vx * scale;
+        unit.vy = vy * scale;
+      } else {
+        unit.vx = vx;
+        unit.vy = vy;
       }
-
+      unit.grounded = false;
       this.drag = null;
-    },
 
-    // --- Falling snow helpers ---
+      // Allow immediate gentle stacking check when dropped straight onto another ball.
+      this._resolveUnitPairs(ballCfg, env);
+    },
 
     _createFlake(env, randomY) {
       const cfg = env.config.winter;
@@ -1214,232 +1290,379 @@
       return true;
     },
 
-    // --- Ball physics update (sub-stepped) ---
+    _collideUnitWithBox(unit, landRect, subDt, winterCfg) {
+      const ballCfg = winterCfg.snowballs;
+      const capCfg = winterCfg.snowCap;
+      if (!landRect) {
+        return false;
+      }
 
-    _updateBalls(dt, env) {
-      const ballCfg = this._getBallCfg(env);
-      const landRect = env.layout && env.layout.landRect ? env.layout.landRect : null;
-      const draggedSet = new Set(this.drag ? this.drag.balls : []);
-
-      // Choose substeps adaptively so fast balls never pass through the chat box.
-      let maxSpeed = 0;
-      let minRadius = ballCfg.maxBallSize;
-      for (let i = 0; i < this.balls.length; i += 1) {
-        const b = this.balls[i];
-        const spd = Math.hypot(b.vx, b.vy);
-        if (spd > maxSpeed) {
-          maxSpeed = spd;
-        }
-        if (b.r < minRadius) {
-          minRadius = b.r;
+      let strongest = null;
+      for (let i = 0; i < unit.balls.length; i += 1) {
+        const b = unit.balls[i];
+        const hit = roundedRectCollision(b.x, b.y, b.radius, landRect);
+        if (hit && (!strongest || hit.penetration > strongest.penetration)) {
+          strongest = hit;
         }
       }
-      const requiredSteps =
-        minRadius > 0
-          ? Math.ceil((maxSpeed * dt) / Math.max(1, minRadius * ballCfg.substepDistanceFactor))
-          : ballCfg.physicsSubsteps;
-      const substeps = clamp(
-        Math.max(ballCfg.physicsSubsteps, requiredSteps),
-        ballCfg.physicsSubsteps,
-        ballCfg.maxSubsteps
-      );
-      const subDt = dt / substeps;
-      const toBurst = new Set();
 
-      for (let step = 0; step < substeps; step += 1) {
-        // 1. Integrate motion for free balls (skip stacked upper balls; they follow base ball).
-        for (let i = 0; i < this.balls.length; i += 1) {
-          const b = this.balls[i];
-          if (draggedSet.has(b) || toBurst.has(b)) {
-            continue;
-          }
-          if (b.stackId !== null && b.stackIndex > 0) {
-            continue;
-          }
-          b.vy += ballCfg.gravity * subDt;
-          b.vx *= Math.pow(ballCfg.airDrag, subDt * 60);
-          b.vy *= Math.pow(ballCfg.airDrag, subDt * 60);
-          b.x += b.vx * subDt;
-          b.y += b.vy * subDt;
-          b.grounded = false;
+      if (!strongest) {
+        unit.grounded = false;
+        return false;
+      }
 
-          if (landRect) {
-            const col = resolveCircleRoundedRect(
-              b,
+      // Push entire ball or stack out of the solid box (handles resizing/growing boxes).
+      const pushX = strongest.nx * strongest.penetration;
+      const pushY = strongest.ny * strongest.penetration;
+      for (let i = 0; i < unit.balls.length; i += 1) {
+        unit.balls[i].x += pushX;
+        unit.balls[i].y += pushY;
+      }
+
+      const vn = unit.vx * strongest.nx + unit.vy * strongest.ny;
+      if (vn < 0) {
+        const impactSpeed = -vn;
+        if (impactSpeed >= ballCfg.hardHitBurstSpeed) {
+          this._burstUnit(unit, ballCfg);
+          return true;
+        }
+
+        // Apply restitution (default bounce = 0 -> wet snow thuds with no bounce).
+        unit.vx -= (1 + ballCfg.bounce) * vn * strongest.nx;
+        unit.vy -= (1 + ballCfg.bounce) * vn * strongest.ny;
+
+        // Hard slam on a snowman stack knocks top ball(s) off.
+        if (unit.balls.length > 1 && impactSpeed >= ballCfg.knockOffSpeed) {
+          const topBall = unit.balls.pop();
+          const knocked = this._createUnit(
+            [topBall],
+            unit.vx + randomBetween(-ballCfg.knockOffUpwardLiftPx, ballCfg.knockOffUpwardLiftPx),
+            -ballCfg.knockOffUpwardLiftPx,
+            ballCfg.stackCooldownSeconds
+          );
+          unit.cooldown = ballCfg.stackCooldownSeconds;
+          this.units.push(knocked);
+        }
+      }
+
+      // Rolling physics along the top/rounded corner surface like actual heavy snow.
+      if (strongest.ny < ballCfg.groundNormalThresholdY) {
+        unit.grounded = true;
+        const tx = -strongest.ny;
+        const ty = strongest.nx;
+        let vt = unit.vx * tx + unit.vy * ty;
+        const dragFactor = Math.exp(-ballCfg.groundFriction * subDt);
+        const newVt = vt * dragFactor;
+        const clampedVt = Math.abs(newVt) < ballCfg.sideStopVelocityPx ? 0 : newVt;
+        const dv = clampedVt - vt;
+        unit.vx += dv * tx;
+        unit.vy += dv * ty;
+
+        if (unit.balls.length === 1) {
+          const ball = unit.balls[0];
+          const targetOmega = clampedVt / ball.radius;
+          ball.omega += (targetOmega - ball.omega) * ballCfg.rollSpinBlend;
+
+          // Consume snow from the cap whenever a loose ball rolls across it.
+          if (Math.abs(clampedVt) > 0) {
+            const consumedArea = snowCap.consume(
+              strongest.contactX,
+              ball.radius,
+              capCfg.rollConsumeMaxPxPerSec * subDt,
               landRect,
-              ballCfg.bounce,
-              ballCfg.rollingFriction,
-              ballCfg.pushOutPaddingPx,
-              ballCfg.restSpeedThreshold
+              capCfg
             );
-            if (col.hit) {
-              if (col.impactSpeed >= ballCfg.hardHitBurstSpeed) {
-                toBurst.add(b);
-                continue;
-              }
-              if (col.onTopSurface) {
-                b.grounded = true;
-                b.angle += (b.vx * subDt) / Math.max(1, b.r) * ballCfg.spinRollRatio;
-              }
-            }
-          }
-        }
-
-        // 2. Align upper stacked balls directly onto their lower neighbor.
-        const visitedStacks = new Set();
-        for (let i = 0; i < this.balls.length; i += 1) {
-          const b = this.balls[i];
-          if (b.stackId === null || visitedStacks.has(b.stackId)) {
-            continue;
-          }
-          visitedStacks.add(b.stackId);
-          const members = this._getStackMembers(b.stackId);
-          for (let m = 1; m < members.length; m += 1) {
-            const lower = members[m - 1];
-            const upper = members[m];
-            if (draggedSet.has(upper) || draggedSet.has(lower)) {
-              continue;
-            }
-            const targetY = lower.y - (lower.r + upper.r) * (1 - ballCfg.stackOverlapRatio);
-            const lerp = Math.min(1, ballCfg.stackSnapLerp * subDt);
-            upper.x += (lower.x - upper.x) * lerp;
-            upper.y += (targetY - upper.y) * lerp;
-            upper.vx = lower.vx;
-            upper.vy = lower.vy;
-            upper.grounded = lower.grounded;
-          }
-        }
-
-        // 3. Ball-to-ball collisions, stacking, knockoffs, and hard-hit bursts.
-        for (let i = 0; i < this.balls.length; i += 1) {
-          const a = this.balls[i];
-          if (toBurst.has(a)) {
-            continue;
-          }
-          for (let j = i + 1; j < this.balls.length; j += 1) {
-            const b = this.balls[j];
-            if (toBurst.has(b)) {
-              continue;
-            }
-            if (a.stackId !== null && a.stackId === b.stackId) {
-              continue;
-            }
-            if (draggedSet.has(a) && draggedSet.has(b)) {
-              continue;
-            }
-
-            const dx = b.x - a.x;
-            const dy = b.y - a.y;
-            const distSq = dx * dx + dy * dy;
-            const minDist = a.r + b.r;
-            if (distSq >= minDist * minDist || distSq < 1e-6) {
-              continue;
-            }
-
-            // Gentle drop onto another ball can form a snowman stack!
-            if (!draggedSet.has(a) && !draggedSet.has(b)) {
-              if (this._tryStackBall(a, b, ballCfg) || this._tryStackBall(b, a, ballCfg)) {
-                continue;
-              }
-            }
-
-            const dist = Math.sqrt(distSq);
-            const nx = dx / dist;
-            const ny = dy / dist;
-            const overlap = minDist - dist;
-
-            const rvx = b.vx - a.vx;
-            const rvy = b.vy - a.vy;
-            const impactSpeed = Math.abs(rvx * nx + rvy * ny);
-
-            // Hard impact bursts fast moving ball(s).
-            if (impactSpeed >= ballCfg.hardHitBurstSpeed) {
-              if (!draggedSet.has(a) && Math.hypot(a.vx, a.vy) >= Math.hypot(b.vx, b.vy)) {
-                toBurst.add(a);
-              } else if (!draggedSet.has(b)) {
-                toBurst.add(b);
-              }
-              continue;
-            }
-
-            // Fast collision knocks upper pieces off a snowman!
-            if (impactSpeed >= ballCfg.knockOffSpeed) {
-              if (a.stackId !== null && a.stackIndex > 0) {
-                this._detachBallFromStack(a);
-                a.vy -= impactSpeed * ballCfg.knockOffVerticalBoost;
-              }
-              if (b.stackId !== null && b.stackIndex > 0) {
-                this._detachBallFromStack(b);
-                b.vy -= impactSpeed * ballCfg.knockOffVerticalBoost;
-              }
-            }
-
-            const massA = a.r * a.r;
-            const massB = b.r * b.r;
-            const invMassA = draggedSet.has(a) ? 0 : 1 / massA;
-            const invMassB = draggedSet.has(b) ? 0 : 1 / massB;
-            const invMassSum = invMassA + invMassB;
-            if (invMassSum === 0) {
-              continue;
-            }
-
-            a.x -= nx * overlap * (invMassA / invMassSum);
-            a.y -= ny * overlap * (invMassA / invMassSum);
-            b.x += nx * overlap * (invMassB / invMassSum);
-            b.y += ny * overlap * (invMassB / invMassSum);
-
-            const velAlongNormal = rvx * nx + rvy * ny;
-            if (velAlongNormal < 0) {
-              const e = Math.abs(velAlongNormal) < ballCfg.restSpeedThreshold ? 0 : ballCfg.bounce;
-              const impulse = (-(1 + e) * velAlongNormal) / invMassSum;
-              a.vx -= impulse * invMassA * nx;
-              a.vy -= impulse * invMassA * ny;
-              b.vx += impulse * invMassB * nx;
-              b.vy += impulse * invMassB * ny;
-            }
+            this._growBallFromSnow(ball, consumedArea, ballCfg);
           }
         }
       }
 
-      // Apply bursts and check burst height / window edge despawns.
-      const margin = ballCfg.despawnMarginPx;
-      const burstCeilingY = landRect ? landRect.top - ballCfg.burstHeight : -Infinity;
+      return false;
+    },
 
-      for (let i = this.balls.length - 1; i >= 0; i -= 1) {
-        const b = this.balls[i];
-        if (toBurst.has(b)) {
-          this._removeBall(b, true, ballCfg);
+    _tryStackUnits(unitA, unitB, ballA, ballB, relSpeed, ballCfg) {
+      if (unitA.cooldown > 0 || unitB.cooldown > 0) {
+        return false;
+      }
+      if (this.drag && (this.drag.unit === unitA || this.drag.unit === unitB)) {
+        return false;
+      }
+      if (relSpeed > ballCfg.stackMaxImpactSpeed) {
+        return false;
+      }
+
+      // Determine upper vs lower unit.
+      let upper = unitA;
+      let lower = unitB;
+      let upperBall = ballA;
+      let lowerBall = ballB;
+      if (ballA.y > ballB.y) {
+        upper = unitB;
+        lower = unitA;
+        upperBall = ballB;
+        lowerBall = ballA;
+      }
+
+      // Only stack onto the topmost ball of the lower unit.
+      if (lower.balls[lower.balls.length - 1] !== lowerBall) {
+        return false;
+      }
+      if (upper.balls[0] !== upperBall) {
+        return false;
+      }
+      if (upper.balls.length + lower.balls.length > ballCfg.maxStackSize) {
+        return false;
+      }
+
+      const verticalGap = lowerBall.y - upperBall.y;
+      const horizGap = Math.abs(upperBall.x - lowerBall.x);
+      const maxHoriz = (lowerBall.radius + upperBall.radius) * ballCfg.stackMaxHorizRatio;
+      const minVert = lowerBall.radius * ballCfg.stackMinVerticalRatio;
+
+      if (verticalGap >= minVert && horizGap <= maxHoriz) {
+        for (let i = 0; i < upper.balls.length; i += 1) {
+          upper.balls[i].omega = 0;
+          lower.balls.push(upper.balls[i]);
+        }
+        lower.vx *= 0.25;
+        lower.vy = Math.min(0, lower.vy);
+        this._alignStack(lower, ballCfg);
+        this._removeUnit(upper);
+        return true;
+      }
+      return false;
+    },
+
+    _resolveUnitPairs(ballCfg, env) {
+      const toBurst = new Set();
+      const spawned = [];
+
+      for (let i = 0; i < this.units.length; i += 1) {
+        const unitA = this.units[i];
+        if (!unitA || toBurst.has(unitA)) {
           continue;
         }
-        if (draggedSet.has(b)) {
-          continue;
-        }
-        if (landRect && b.y - b.r < burstCeilingY) {
-          this._removeBall(b, true, ballCfg);
-          continue;
-        }
-        if (
-          b.x + b.r < -margin ||
-          b.x - b.r > env.width + margin ||
-          b.y - b.r > env.height + margin
-        ) {
-          this._removeBall(b, false, ballCfg);
+        for (let j = i + 1; j < this.units.length; j += 1) {
+          const unitB = this.units[j];
+          if (!unitB || toBurst.has(unitB)) {
+            continue;
+          }
+
+          // Test ball-ball pairs across unitA and unitB.
+          let merged = false;
+          for (let a = 0; a < unitA.balls.length && !merged; a += 1) {
+            const ballA = unitA.balls[a];
+            for (let b = 0; b < unitB.balls.length && !merged; b += 1) {
+              const ballB = unitB.balls[b];
+              const dx = ballB.x - ballA.x;
+              const dy = ballB.y - ballA.y;
+              const minDist = ballA.radius + ballB.radius;
+              const dist = Math.hypot(dx, dy);
+
+              if (dist >= minDist || dist === 0) {
+                continue;
+              }
+
+              const nx = dx / dist;
+              const ny = dy / dist;
+              const rvx = unitB.vx - unitA.vx;
+              const rvy = unitB.vy - unitA.vy;
+              const relAlongNormal = rvx * nx + rvy * ny;
+              const relSpeed = Math.hypot(rvx, rvy);
+
+              // Check gentle stacking first.
+              if (this._tryStackUnits(unitA, unitB, ballA, ballB, relSpeed, ballCfg)) {
+                merged = true;
+                if (this.units[i] !== unitA) {
+                  i -= 1;
+                } else {
+                  j -= 1;
+                }
+                break;
+              }
+
+              // Very hard collision bursts the faster moving ball(s).
+              if (relSpeed >= ballCfg.hardHitBurstSpeed) {
+                const speedA = Math.hypot(unitA.vx, unitA.vy);
+                const speedB = Math.hypot(unitB.vx, unitB.vy);
+                if (speedA >= speedB) {
+                  toBurst.add(unitA);
+                } else {
+                  toBurst.add(unitB);
+                }
+                continue;
+              }
+
+              // Fast collision knocks piece(s) off a snowman stack.
+              if (relSpeed >= ballCfg.knockOffSpeed) {
+                if (unitB.balls.length > 1 && b > 0 && !(this.drag && this.drag.unit === unitB)) {
+                  const detached = unitB.balls.splice(b);
+                  const knocked = this._createUnit(
+                    detached,
+                    unitA.vx * ballCfg.knockOffImpulseScale + nx * ballCfg.knockOffUpwardLiftPx,
+                    -ballCfg.knockOffUpwardLiftPx,
+                    ballCfg.stackCooldownSeconds
+                  );
+                  unitB.cooldown = ballCfg.stackCooldownSeconds;
+                  spawned.push(knocked);
+                } else if (unitA.balls.length > 1 && a > 0 && !(this.drag && this.drag.unit === unitA)) {
+                  const detached = unitA.balls.splice(a);
+                  const knocked = this._createUnit(
+                    detached,
+                    unitB.vx * ballCfg.knockOffImpulseScale - nx * ballCfg.knockOffUpwardLiftPx,
+                    -ballCfg.knockOffUpwardLiftPx,
+                    ballCfg.stackCooldownSeconds
+                  );
+                  unitA.cooldown = ballCfg.stackCooldownSeconds;
+                  spawned.push(knocked);
+                }
+              }
+
+              // Positional separation weighted by cross-section area.
+              const overlap = minDist - dist;
+              const dragA = this.drag && this.drag.unit === unitA;
+              const dragB = this.drag && this.drag.unit === unitB;
+              const massA = ballA.radius * ballA.radius;
+              const massB = ballB.radius * ballB.radius;
+              const invMassA = dragA ? 0 : 1 / massA;
+              const invMassB = dragB ? 0 : 1 / massB;
+              const invSum = invMassA + invMassB;
+              if (invSum <= 0) {
+                continue;
+              }
+
+              const moveA = overlap * (invMassA / invSum);
+              const moveB = overlap * (invMassB / invSum);
+              for (let k = 0; k < unitA.balls.length; k += 1) {
+                unitA.balls[k].x -= nx * moveA;
+                unitA.balls[k].y -= ny * moveA;
+              }
+              for (let k = 0; k < unitB.balls.length; k += 1) {
+                unitB.balls[k].x += nx * moveB;
+                unitB.balls[k].y += ny * moveB;
+              }
+
+              if (relAlongNormal < 0) {
+                const jImpulse = (-(1 + ballCfg.bounce) * relAlongNormal) / invSum;
+                unitA.vx -= jImpulse * invMassA * nx;
+                unitA.vy -= jImpulse * invMassA * ny;
+                unitB.vx += jImpulse * invMassB * nx;
+                unitB.vy += jImpulse * invMassB * ny;
+              }
+            }
+          }
+          if (merged && this.units[i] !== unitA) {
+            break;
+          }
         }
       }
 
-      // Update drifting powder particles.
-      const powderDrag = Math.pow(ballCfg.powderDrag, dt * 60);
+      for (let i = 0; i < spawned.length; i += 1) {
+        this.units.push(spawned[i]);
+      }
+      toBurst.forEach((unit) => {
+        this._burstUnit(unit, ballCfg);
+        this._removeUnit(unit);
+      });
+    },
+
+    _updateSnowballs(dt, env, landRect) {
+      const winterCfg = env.config.winter;
+      const ballCfg = winterCfg.snowballs;
+      if (this.units.length === 0) {
+        return;
+      }
+
+      let maxSpeed = 0;
+      for (let i = 0; i < this.units.length; i += 1) {
+        const unit = this.units[i];
+        if (unit.cooldown > 0) {
+          unit.cooldown = Math.max(0, unit.cooldown - dt);
+        }
+        if (this.drag && this.drag.unit === unit) {
+          continue;
+        }
+        const speed = Math.hypot(unit.vx, unit.vy);
+        if (speed > maxSpeed) {
+          maxSpeed = speed;
+        }
+      }
+
+      const subSteps = clamp(
+        Math.ceil((maxSpeed * dt) / ballCfg.subStepDistancePx),
+        1,
+        ballCfg.maxSubSteps
+      );
+      const subDt = dt / subSteps;
+
+      for (let step = 0; step < subSteps; step += 1) {
+        for (let i = this.units.length - 1; i >= 0; i -= 1) {
+          const unit = this.units[i];
+          if (this.drag && this.drag.unit === unit) {
+            // Still push grabbed units gently out if the box expands into them while holding? No, keep free drag responsive.
+            continue;
+          }
+
+          unit.vy += ballCfg.gravity * subDt;
+          const airDamp = Math.exp(-ballCfg.airDrag * subDt);
+          unit.vx *= airDamp;
+
+          const moveX = unit.vx * subDt;
+          const moveY = unit.vy * subDt;
+          for (let k = 0; k < unit.balls.length; k += 1) {
+            const b = unit.balls[k];
+            b.x += moveX;
+            b.y += moveY;
+            if (!unit.grounded && unit.balls.length === 1) {
+              b.rotation += b.omega * subDt;
+            } else if (unit.grounded && unit.balls.length === 1) {
+              b.rotation += b.omega * subDt;
+            }
+          }
+
+          const burst = this._collideUnitWithBox(unit, landRect, subDt, winterCfg);
+          if (burst) {
+            this.units.splice(i, 1);
+            continue;
+          }
+
+          // Burst if higher than burstHeight above the chat box.
+          const topBall = unit.balls[unit.balls.length - 1];
+          if (landRect && topBall.y - topBall.radius < landRect.top - ballCfg.burstHeight) {
+            this._burstUnit(unit, ballCfg);
+            this.units.splice(i, 1);
+            continue;
+          }
+
+          // Remove cleanly if leaving left, right, or bottom edge (no edge bouncing).
+          const base = unit.balls[0];
+          const maxR = base.radius;
+          if (
+            base.x + maxR < 0 ||
+            base.x - maxR > env.width ||
+            base.y - maxR > env.height
+          ) {
+            this.units.splice(i, 1);
+          }
+        }
+
+        this._resolveUnitPairs(ballCfg, env);
+      }
+    },
+
+    _updatePowder(dt, ballCfg) {
       let writeIdx = 0;
+      const dragFactor = Math.exp(-ballCfg.powderDrag * dt);
       for (let i = 0; i < this.powder.length; i += 1) {
         const p = this.powder[i];
         p.age += dt;
         if (p.age >= p.life) {
           continue;
         }
-        p.vy += ballCfg.powderGravity * dt;
-        p.vx *= powderDrag;
-        p.vy *= powderDrag;
-        p.x += p.vx * dt;
+        p.vx *= dragFactor;
+        p.vy = p.vy * dragFactor + ballCfg.powderGravity * dt;
+        const sway = Math.sin(p.age * ballCfg.powderSwayFreq + p.phase) * ballCfg.powderSwayAmpPx;
+        p.x += (p.vx + sway) * dt;
         p.y += p.vy * dt;
         this.powder[writeIdx] = p;
         writeIdx += 1;
@@ -1519,76 +1742,68 @@
         }
       }
 
-      this._updateBalls(dt, env);
+      this._updateSnowballs(dt, env, landRect);
+      this._updatePowder(dt, cfg.snowballs);
     },
 
-    _renderBallsAndSnowmen(ctx, env) {
-      const ballCfg = this._getBallCfg(env);
-      const palette = env.isDarkMode ? ballCfg.darkPalette : ballCfg.lightPalette;
+    _renderBall(ctx, ball, ballCfg, ballPalette, grainPattern) {
+      ctx.save();
 
-      // Render each ball with its rotating lumpy outline and soft lighting.
-      for (let i = 0; i < this.balls.length; i += 1) {
-        const b = this.balls[i];
-        const pts = getBallOutlinePoints(b);
+      // Contact shadow.
+      traceBallContour(ctx, ball, ballCfg);
+      ctx.shadowColor = ballPalette.shadow;
+      ctx.shadowBlur = ballCfg.shadowBlurPx;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = ballCfg.shadowOffsetYPx;
+      ctx.fillStyle = ballPalette.midtone;
+      ctx.fill();
+      ctx.restore();
 
+      // 3D lit spherical gradient + rotating grain texture clipped inside lumpy outline.
+      ctx.save();
+      traceBallContour(ctx, ball, ballCfg);
+      ctx.clip();
+
+      const litX = ball.x - ball.radius * 0.34;
+      const litY = ball.y - ball.radius * 0.34;
+      const grad = ctx.createRadialGradient(
+        litX,
+        litY,
+        ball.radius * 0.12,
+        ball.x,
+        ball.y,
+        ball.radius * 1.15
+      );
+      grad.addColorStop(0, ballPalette.highlight);
+      grad.addColorStop(0.55, ballPalette.midtone);
+      grad.addColorStop(1, ballPalette.shade);
+      ctx.fillStyle = grad;
+      ctx.fillRect(
+        ball.x - ball.radius * 1.3,
+        ball.y - ball.radius * 1.3,
+        ball.radius * 2.6,
+        ball.radius * 2.6
+      );
+
+      if (grainPattern) {
         ctx.save();
-        traceClosedSmoothPoints(ctx, pts);
-        ctx.shadowColor = palette.ballShadow;
-        ctx.shadowBlur = Math.max(4, b.r * 0.28);
-        ctx.shadowOffsetX = 0;
-        ctx.shadowOffsetY = Math.max(1, b.r * 0.12);
-
-        const grad = ctx.createRadialGradient(
-          b.x - b.r * 0.3,
-          b.y - b.r * 0.35,
-          b.r * 0.1,
-          b.x,
-          b.y,
-          b.r * 1.1
-        );
-        grad.addColorStop(0, palette.ballTop);
-        grad.addColorStop(0.6, palette.ballMid);
-        grad.addColorStop(1, palette.ballBottom);
-        ctx.fillStyle = grad;
-        ctx.fill();
-        ctx.restore();
-
-        ctx.save();
-        traceClosedSmoothPoints(ctx, pts);
-        ctx.strokeStyle = palette.ballOutline;
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // Draw accessories on every stacked snowman (2 or 3 balls).
-      const drawnStacks = new Set();
-      for (let i = 0; i < this.balls.length; i += 1) {
-        const b = this.balls[i];
-        if (b.stackId === null || drawnStacks.has(b.stackId)) {
-          continue;
-        }
-        drawnStacks.add(b.stackId);
-        const members = this._getStackMembers(b.stackId);
-        if (members.length >= 2) {
-          drawSnowmanAccessories(ctx, members, palette);
-        }
-      }
-
-      // Draw drifting powdered snow burst particles.
-      if (this.powder.length > 0) {
-        ctx.save();
-        ctx.fillStyle = palette.powderColor;
-        for (let i = 0; i < this.powder.length; i += 1) {
-          const p = this.powder[i];
-          const alpha = clamp(1 - p.age / p.life, 0, 1);
-          ctx.globalAlpha = alpha;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, p.r * (0.6 + 0.4 * alpha), 0, Math.PI * 2);
-          ctx.fill();
-        }
+        ctx.translate(ball.x, ball.y);
+        ctx.rotate(ball.rotation);
+        ctx.globalAlpha = ballCfg.grainOpacity;
+        ctx.fillStyle = grainPattern;
+        const size = ball.radius * 2.6;
+        ctx.fillRect(-size / 2, -size / 2, size, size);
         ctx.restore();
       }
+      ctx.restore();
+
+      // Subtle rim stroke for light-theme separation.
+      ctx.save();
+      traceBallContour(ctx, ball, ballCfg);
+      ctx.lineWidth = ballCfg.outlineWidthPx;
+      ctx.strokeStyle = ballPalette.outline;
+      ctx.stroke();
+      ctx.restore();
     },
 
     render(ctx, env) {
@@ -1596,6 +1811,7 @@
         return;
       }
       const cfg = env.config.winter;
+      const ballCfg = cfg.snowballs;
       const excludeRects = env.layout && env.layout.excludeRects ? env.layout.excludeRects : [];
       const overlayRects = env.layout && env.layout.overlayRects ? env.layout.overlayRects : [];
       const landRect = env.layout && env.layout.landRect ? env.layout.landRect : null;
@@ -1634,26 +1850,59 @@
         ctx.restore();
       }
 
-      // 3. Draw the dynamic sculpted snow cap hugging the top of the input box.
+      // 3. Draw dynamic snow cap on the top edge of the input box.
       if (landRect) {
         snowCap.render(ctx, landRect, cfg.snowCap, isDarkMode);
+      }
 
-        // Keep higher-level overlays (sidebar, top bar, messages, buttons) above the cap too.
-        if (overlayRects.length > 0) {
-          ctx.save();
-          ctx.globalCompositeOperation = "destination-out";
-          ctx.fillStyle = cfg.flakeColor;
-          for (let i = 0; i < overlayRects.length; i += 1) {
-            const rect = overlayRects[i];
-            traceRoundedRect(ctx, rect.left, rect.top, rect.width, rect.height, rect.radius);
-            ctx.fill();
+      // 4. Draw snowballs and stacked snowmen.
+      if (this.units.length > 0) {
+        const capPalette = isDarkMode ? cfg.snowCap.darkPalette : cfg.snowCap.lightPalette;
+        const ballPalette = isDarkMode ? ballCfg.darkPalette : ballCfg.lightPalette;
+        const grainPattern = snowCap.getGrainPattern(ctx, cfg.snowCap, capPalette, isDarkMode);
+
+        for (let u = 0; u < this.units.length; u += 1) {
+          const unit = this.units[u];
+          for (let i = 0; i < unit.balls.length; i += 1) {
+            this._renderBall(ctx, unit.balls[i], ballCfg, ballPalette, grainPattern);
           }
-          ctx.restore();
+          if (unit.balls.length >= 2) {
+            drawSnowmanAccessories(ctx, unit, ballCfg, this.elapsedSeconds);
+          }
         }
       }
 
-      // 4. Draw interactive snowballs, snowmen, and powder bursts.
-      this._renderBallsAndSnowmen(ctx, env);
+      // 5. Draw powdered snow burst particles.
+      if (this.powder.length > 0) {
+        const ballPalette = isDarkMode ? ballCfg.darkPalette : ballCfg.lightPalette;
+        ctx.save();
+        ctx.fillStyle = ballPalette.powderColor;
+        for (let i = 0; i < this.powder.length; i += 1) {
+          const p = this.powder[i];
+          const alpha = clamp(1 - p.age / p.life, 0, 1);
+          if (alpha <= 0) {
+            continue;
+          }
+          ctx.globalAlpha = alpha;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // 6. Keep higher-level overlays (sidebar, top bar, messages, buttons) above the cap & balls.
+      if ((landRect || this.units.length > 0 || this.powder.length > 0) && overlayRects.length > 0) {
+        ctx.save();
+        ctx.globalCompositeOperation = "destination-out";
+        ctx.fillStyle = cfg.flakeColor;
+        for (let i = 0; i < overlayRects.length; i += 1) {
+          const rect = overlayRects[i];
+          traceRoundedRect(ctx, rect.left, rect.top, rect.width, rect.height, rect.radius);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
     },
   };
 

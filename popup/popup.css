@@ -2,7 +2,7 @@
   color-scheme: dark light;
   --bg: #141923;
   --surface: #1e2636;
-  --surface-hover: #283349;
+  --surface-hover: #273145;
   --text: #eef2f8;
   --muted: #9aa6be;
   --accent: #7ec4ff;
@@ -143,7 +143,8 @@ input[type="range"]:disabled {
 }
 
 .actions {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 8px;
   margin-top: 14px;
   padding-top: 12px;
@@ -151,20 +152,25 @@ input[type="range"]:disabled {
 }
 
 .btn {
-  flex: 1;
-  padding: 7px 10px;
-  font-size: 12px;
-  font-weight: 500;
-  border-radius: 8px;
+  appearance: none;
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
+  border-radius: 8px;
+  padding: 7px 8px;
+  font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
-  transition: background 120ms ease;
+  transition: background 120ms ease, border-color 120ms ease;
 }
 
 .btn:hover:not(:disabled) {
   background: var(--surface-hover);
+}
+
+.btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .btn:disabled {

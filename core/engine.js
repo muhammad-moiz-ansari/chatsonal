@@ -16,6 +16,7 @@
       this.season = null;
       this.site = null;
       this.amount = config.amount.defaultCount;
+      this.overrides = {};
 
       this.rafId = null;
       this.running = false;
@@ -37,12 +38,11 @@
         hasPrevious: false,
       };
 
-      this.dragging = false;
-      this.dragMoved = false;
+      this.activePointerId = null;
       this.dragStartX = 0;
       this.dragStartY = 0;
-      this.suppressClickUntil = 0;
-      this.previousBodyCursor = "";
+      this.dragMoved = false;
+      this.swallowClickUntil = 0;
 
       this.layout = {
         excludeRects: [],
@@ -93,17 +93,18 @@
       );
       this.amount = clamped;
       if (this.season && typeof this.season.setAmount === "function") {
-        this.season.setAmount(clamped, this._createEnv(0));
+        this.season.setAmount(clamped, this._createEnv(performance.now()));
       }
     }
 
-    applyOptions(options) {
-      if (this.season && typeof this.season.applyOptions === "function") {
-        this.season.applyOptions(options, this._createEnv(0));
+    setOverrides(overrides) {
+      this.overrides = Object.assign({}, overrides || {});
+      if (this.season && typeof this.season.setOverrides === "function") {
+        this.season.setOverrides(this.overrides, this._createEnv(performance.now()));
       }
     }
 
-    clearSnowballs() {
+    clearInteractive() {
       if (this.season && typeof this.season.clearSnowballs === "function") {
         this.season.clearSnowballs();
       }
@@ -128,7 +129,7 @@
 
       window.addEventListener("resize", this._onResize, { passive: true });
       window.addEventListener("pointerdown", this._onPointerDown, { capture: true });
-      window.addEventListener("pointermove", this._onPointerMove, { passive: true });
+      window.addEventListener("pointermove", this._onPointerMove, { capture: true });
       window.addEventListener("pointerup", this._onPointerUp, { capture: true });
       window.addEventListener("pointercancel", this._onPointerUp, { capture: true });
       window.addEventListener("pointerleave", this._onPointerLeave, { passive: true });
@@ -162,16 +163,16 @@
 
       window.removeEventListener("resize", this._onResize);
       window.removeEventListener("pointerdown", this._onPointerDown, { capture: true });
-      window.removeEventListener("pointermove", this._onPointerMove);
+      window.removeEventListener("pointermove", this._onPointerMove, { capture: true });
       window.removeEventListener("pointerup", this._onPointerUp, { capture: true });
       window.removeEventListener("pointercancel", this._onPointerUp, { capture: true });
       window.removeEventListener("pointerleave", this._onPointerLeave);
       window.removeEventListener("click", this._onClickCapture, { capture: true });
       document.removeEventListener("visibilitychange", this._onVisibilityChange);
 
-      this._endDragCursor();
-      this.dragging = false;
+      this.activePointerId = null;
       this.dragMoved = false;
+      this.swallowClickUntil = 0;
 
       if (this.site && typeof this.site.detach === "function") {
         this.site.detach();
@@ -229,45 +230,7 @@
       this.layoutDirty = true;
     }
 
-    _handlePointerDown(event) {
-      if (!this.running || event.button !== 0 || !this.season) {
-        return;
-      }
-      if (typeof this.season.onPointerDown !== "function") {
-        return;
-      }
-      const now = performance.now();
-      this._refreshLayoutIfNeeded(now);
-      const env = this._createEnv(now);
-      const claimed = this.season.onPointerDown(event.clientX, event.clientY, env);
-      if (!claimed) {
-        return;
-      }
-
-      event.preventDefault();
-      event.stopPropagation();
-
-      this.dragging = true;
-      this.dragMoved = false;
-      this.dragStartX = event.clientX;
-      this.dragStartY = event.clientY;
-      this.pointer.active = true;
-      this.pointer.x = event.clientX;
-      this.pointer.y = event.clientY;
-      this.pointer.lastX = event.clientX;
-      this.pointer.lastY = event.clientY;
-      this.pointer.lastTime = now;
-      this.pointer.vx = 0;
-      this.pointer.vy = 0;
-      this.pointer.hasPrevious = true;
-
-      if (document.body) {
-        this.previousBodyCursor = document.body.style.cursor;
-        document.body.style.cursor = "grabbing";
-      }
-    }
-
-    _handlePointerMove(event) {
+    _updatePointerVelocity(event) {
       const now = performance.now();
       const x = event.clientX;
       const y = event.clientY;
@@ -290,50 +253,112 @@
       this.pointer.lastY = y;
       this.pointer.lastTime = now;
       this.pointer.hasPrevious = true;
+      return now;
+    }
 
-      if (this.dragging && this.season && typeof this.season.onPointerMove === "function") {
-        const moved = Math.hypot(x - this.dragStartX, y - this.dragStartY);
-        if (moved >= this.config.snowballs.dragMinDistancePx) {
-          this.dragMoved = true;
-        }
-        this.season.onPointerMove(x, y, this._createEnv(now));
+    _handlePointerDown(event) {
+      if (!this.running || !this.season || typeof this.season.handlePointerDown !== "function") {
+        return;
       }
+      // Only capture primary button / touch / pen.
+      if (event.button !== 0 && event.pointerType === "mouse") {
+        return;
+      }
+      if (this.activePointerId !== null) {
+        return;
+      }
+
+      const now = performance.now();
+      this._refreshLayoutIfNeeded(now);
+      const env = this._createEnv(now);
+
+      const claimed = this.season.handlePointerDown(event.clientX, event.clientY, env);
+      if (!claimed) {
+        return;
+      }
+
+      this.activePointerId = event.pointerId;
+      this.dragStartX = event.clientX;
+      this.dragStartY = event.clientY;
+      this.dragMoved = false;
+
+      this.pointer.active = true;
+      this.pointer.x = event.clientX;
+      this.pointer.y = event.clientY;
+      this.pointer.lastX = event.clientX;
+      this.pointer.lastY = event.clientY;
+      this.pointer.lastTime = now;
+      this.pointer.vx = 0;
+      this.pointer.vy = 0;
+      this.pointer.hasPrevious = true;
+
+      event.preventDefault();
+      event.stopPropagation();
+    }
+
+    _handlePointerMove(event) {
+      const now = this._updatePointerVelocity(event);
+
+      if (this.activePointerId !== event.pointerId) {
+        return;
+      }
+      if (
+        !this.dragMoved &&
+        Math.hypot(event.clientX - this.dragStartX, event.clientY - this.dragStartY) >=
+          this.canvasConfig.dragThresholdPx
+      ) {
+        this.dragMoved = true;
+      }
+
+      if (this.season && typeof this.season.handlePointerMove === "function") {
+        this._refreshLayoutIfNeeded(now);
+        this.season.handlePointerMove(event.clientX, event.clientY, this._createEnv(now));
+      }
+
+      event.preventDefault();
+      event.stopPropagation();
     }
 
     _handlePointerUp(event) {
-      if (!this.dragging) {
+      if (this.activePointerId !== event.pointerId) {
         return;
       }
       const now = performance.now();
+      this._refreshLayoutIfNeeded(now);
       const env = this._createEnv(now);
-      if (this.season && typeof this.season.onPointerUp === "function") {
-        this.season.onPointerUp(event.clientX, event.clientY, this.pointer.vx, this.pointer.vy, env);
+
+      if (this.season && typeof this.season.handlePointerUp === "function") {
+        this.season.handlePointerUp(
+          event.clientX,
+          event.clientY,
+          this.pointer.vx,
+          this.pointer.vy,
+          env
+        );
       }
 
       if (this.dragMoved) {
-        this.suppressClickUntil = now + this.config.snowballs.clickSuppressMs;
+        this.swallowClickUntil = now + this.canvasConfig.clickSwallowWindowMs;
       }
-      this.dragging = false;
+
+      this.activePointerId = null;
       this.dragMoved = false;
-      this._endDragCursor();
+      event.preventDefault();
+      event.stopPropagation();
     }
 
     _handleClickCapture(event) {
-      if (performance.now() <= this.suppressClickUntil) {
+      if (this.swallowClickUntil > 0 && performance.now() <= this.swallowClickUntil) {
+        this.swallowClickUntil = 0;
         event.preventDefault();
         event.stopPropagation();
-        this.suppressClickUntil = 0;
-      }
-    }
-
-    _endDragCursor() {
-      if (document.body) {
-        document.body.style.cursor = this.previousBodyCursor;
       }
     }
 
     _handlePointerLeave() {
-      this._resetPointer();
+      if (this.activePointerId === null) {
+        this._resetPointer();
+      }
     }
 
     _resetPointer() {
@@ -411,6 +436,7 @@
         pointer: this.pointer,
         layout: this.layout,
         isDarkMode: this.layout ? Boolean(this.layout.isDarkMode) : true,
+        overrides: this.overrides,
         config: this.config,
       };
     }
