@@ -1,11 +1,28 @@
 {
   "manifest_version": 3,
-  "name": "Gemini Snow",
-  "version": "1.0",
-  "description": "Falling snow, snowballs and snowmen on Gemini.",
-  "permissions": ["storage"],
-  "action": { "default_popup": "popup.html" },
+  "name": "Chatsonal",
+  "version": "0.1.0",
+  "description": "Gentle seasonal effects for AI chat sites.",
+  "permissions": [
+    "storage"
+  ],
+  "action": {
+    "default_title": "Chatsonal",
+    "default_popup": "popup/popup.html"
+  },
   "content_scripts": [
-    { "matches": ["https://gemini.google.com/*"], "js": ["content.js"] }
+    {
+      "matches": [
+        "https://gemini.google.com/*"
+      ],
+      "js": [
+        "config.js",
+        "core/engine.js",
+        "sites/gemini.js",
+        "seasons/winter.js",
+        "main.js"
+      ],
+      "run_at": "document_idle"
+    }
   ]
 }

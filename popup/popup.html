@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Chatsonal</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="panel">
+      <header class="header">
+        <div>
+          <h1 class="title">Chatsonal</h1>
+          <p class="subtitle">Winter snow for Gemini</p>
+        </div>
+        <label class="switch" aria-label="Toggle Chatsonal">
+          <input id="toggle-enabled" type="checkbox" />
+          <span class="slider"></span>
+        </label>
+      </header>
+
+      <section class="control">
+        <div class="control-row">
+          <label for="snow-amount" class="label">Snow amount</label>
+          <span id="snow-amount-value" class="value"></span>
+        </div>
+        <input id="snow-amount" type="range" />
+      </section>
+
+      <p id="status-hint" class="hint" hidden></p>
+    </main>
+
+    <script src="../config.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>
