@@ -15,8 +15,8 @@ A lightweight Manifest V3 browser extension that adds gentle, interactive season
 
 ## How to Play
 
-- **Watch it accumulate:** The chat box starts with a delicate whisper of white frost along its top edge and gradually builds into a thick, wavy, grainy snow cap as flakes land.
-- **Scoop a snowball:** Click and drag directly on the snow cap to scoop out a snowball (the cap loses that snow and rebuilds as new snow falls).
+- **Watch it accumulate:** The chat box starts bare (`0px`) and builds smoothly over ~15–25 seconds into a soft, wavy, grainy snow cap while snow falls.
+- **Scoop a snowball:** Click and drag directly on the snow cap to scoop out a snowball (with a tiny puff of flecks; a delicate residual ribbon with curled corners stays behind and rebuilds as new snow falls).
 - **Roll to grow:** Drag or roll a snowball along the snow cap to pack on more snow—the snow under the ball is consumed as it grows.
 - **Throw:** Flick a snowball and release to throw it. It rolls realistically across the chat box (with no bounce), slides off rounded corners, and disappears cleanly if it leaves the left, right, or bottom edge of the screen.
 - **Burst:** Throwing a ball higher than the configured burst height above the chat box—or slamming it very hard—bursts it into powdered snow that drifts down and fades.

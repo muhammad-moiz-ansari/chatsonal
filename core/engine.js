@@ -173,6 +173,10 @@
       this.activePointerId = null;
       this.dragMoved = false;
       this.swallowClickUntil = 0;
+      if (this.canvas) {
+        this.canvas.style.pointerEvents = "none";
+        this.canvas.style.cursor = "";
+      }
 
       if (this.site && typeof this.site.detach === "function") {
         this.site.detach();
@@ -292,6 +296,11 @@
       this.pointer.vy = 0;
       this.pointer.hasPrevious = true;
 
+      if (this.canvas) {
+        this.canvas.style.pointerEvents = "auto";
+        this.canvas.style.cursor = "grabbing";
+      }
+
       event.preventDefault();
       event.stopPropagation();
     }
@@ -343,6 +352,10 @@
 
       this.activePointerId = null;
       this.dragMoved = false;
+      if (this.canvas) {
+        this.canvas.style.pointerEvents = "none";
+        this.canvas.style.cursor = "";
+      }
       event.preventDefault();
       event.stopPropagation();
     }

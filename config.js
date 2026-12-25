@@ -53,29 +53,28 @@
       min: 0,                         // Minimum flake count (pauses visible snow while staying on).
       max: 240,                       // Maximum flake count allowed by the slider.
       step: 5,                        // Slider step size.
-      defaultCount: 95,               // Default flake count for standard motion preference.
-      reducedMotionCount: 35,         // Lower default flake count for prefers-reduced-motion users.
+      defaultCount: 42,               // Calm sparse default matching claude.ai/new (~30-45 visible).
+      reducedMotionCount: 20,         // Lower default flake count for prefers-reduced-motion users.
     },
 
     // Winter falling snow appearance, physics, cursor wind, fade, masking, and landing.
     winter: {
-      // Appearance.
-      flakeColor: "#ffffff",          // Primary snowflake color.
-      flakeGlowAlpha: 0.38,           // Outer soft halo alpha on the cached flake sprite.
-      spriteSizePx: 64,               // Cached offscreen sprite width/height in pixels.
-      spriteCoreStop: 0.35,           // Radial gradient stop where solid core begins fading.
-      spriteMidStop: 0.65,            // Radial gradient stop for soft halo falloff.
-      minRadius: 1.1,                 // Smallest flake visual radius in CSS pixels.
-      maxRadius: 3.6,                 // Largest flake visual radius in CSS pixels.
-      radiusCurveExponent: 1.35,      // >1 biases distribution toward smaller, delicate flakes.
-      minOpacity: 0.34,               // Minimum flake opacity (farther flakes).
-      maxOpacity: 0.9,                // Maximum flake opacity (closer flakes).
-      spriteRadiusScale: 2.0,         // Draw diameter multiplier relative to flake core radius.
+      // Appearance: crisp-soft tiny tilted flecks/ovals (like real drifting snow flecks).
+      flakeColor: "#f3f5f7",          // Soft off-white flake color matching Claude's dark UI.
+      flakeLightThemeColor: "#dce6f2",// Cool soft flake color for visibility on light backgrounds.
+      minRadius: 1.0,                 // Smallest flake visual half-size in CSS pixels.
+      maxRadius: 2.3,                 // Largest flake visual half-size in CSS pixels.
+      flakeAspectMin: 0.55,           // Narrowest oval/fleck ratio (rice-grain silhouette).
+      flakeAspectMax: 0.92,           // Roundest oval/fleck ratio.
+      flakeSpinMaxRadPerSec: 1.4,     // Gentle tumbling rotation rate in radians/s.
+      radiusCurveExponent: 1.45,      // >1 biases distribution toward delicate small specks.
+      minOpacity: 0.28,               // Minimum flake opacity (distant misty specks).
+      maxOpacity: 0.92,               // Maximum flake opacity (bright foreground flecks).
 
       // Falling speed (CSS pixels per second).
-      minFallSpeed: 16,               // Slowest vertical speed (small distant flakes).
-      maxFallSpeed: 44,               // Fastest vertical speed (larger close flakes).
-      fallSpeedJitter: 0.18,          // Random per-flake speed variation ratio (+/-).
+      minFallSpeed: 15,               // Slowest vertical speed (small distant flakes).
+      maxFallSpeed: 38,               // Fastest vertical speed (larger close flakes).
+      fallSpeedJitter: 0.2,           // Random per-flake speed variation ratio (+/-).
 
       // Gentle sideways drift.
       minDriftAmplitude: 6,           // Minimum horizontal sway speed in px/s.
@@ -98,9 +97,9 @@
       spawnAboveTopPx: 14,            // Spawn newly recycled flakes slightly above the top edge.
       horizontalWrapMarginPx: 24,     // Wrap flakes slightly outside viewport left/right edges.
 
-      // Bottom fade-out band.
-      bottomFadeRatio: 0.2,           // Bottom fraction of viewport height over which flakes fade.
-      bottomFadeMinPx: 110,           // Minimum bottom fade band height in CSS pixels.
+      // Bottom fade-out band (fades smoothly below the input box like claude.ai/new).
+      bottomFadeRatio: 0.3,           // Bottom fraction of viewport height over which flakes fade.
+      bottomFadeMinPx: 140,           // Minimum bottom fade band height in CSS pixels.
 
       // Occlusion masking (excluded elements never have snow drawn over them).
       excludePaddingPx: 2,            // Padding added around general excluded element boxes.
@@ -114,34 +113,39 @@
       landEdgeTolerancePx: 6,         // Vertical hit tolerance around the snow surface.
       landHorizontalInsetPx: 6,       // Small inset so flakes land inside rounded side shoulders.
 
-      // Step 2: dynamic wavy snow cap along the top of the input box.
-      // Starts as a delicate thin white line and builds up over time as snow lands.
+      // Step 2: dynamic wavy snow cap along the top of the input box (matched to claude.ai/new).
+      // Starts completely bare (0 px), builds up smoothly over ~10-25 s while snow falls,
+      // and leaves a cohesive thin ribbon with curled corner caps when snowballs roll across.
       snowCap: {
         // Key growth & height settings.
-        startingHeight: 1.5,          // Initial thin frost line height (CSS px); builds up from flakes.
-        minVisibleHeightPx: 0.4,      // Columns below this reveal the bare input box rim.
-        fullThicknessRefPx: 14,       // Height at which bottom overlap and waves reach full softness.
-        growthSpeed: 2.4,             // Snow deposited per landing flake (multiplied by flake radius).
-        maxHeight: 42,                // Maximum total cap thickness above the box top edge (CSS px).
+        startingHeight: 0,              // Completely bare at start (matches Claude t=0s).
+        minVisibleHeightPx: 0.3,        // Hide segment only when truly bare.
+        minResidualHeightPx: 2.0,       // Thin residual ribbon left behind after rolling/scooping.
+        fullThicknessRefPx: 14,         // Height at which bottom overlap and waves reach full softness.
+        growthSpeed: 2.2,               // Snow deposited per landing flake (multiplied by flake radius).
+        ambientAccumulationPxPerSec: 0.85, // Smooth steady buildup while snow is falling (~15s to thick cap).
+        ambientRateRefCount: 42,        // Reference flake count for scaling ambient buildup rate.
+        maxHeight: 28,                  // Saturated max cap height matching Claude's ~18-26px cap.
 
         // Heightfield resolution and settling physics.
-        columnWidthPx: 4,             // Horizontal spacing between heightfield columns (CSS px).
-        minColumns: 28,               // Minimum heightfield samples for narrow boxes.
-        maxColumns: 320,              // Maximum heightfield samples for wide boxes.
-        depositSpreadColumns: 5,      // Neighbor radius (in columns) lifted by each landing flake.
-        depositSigmaColumns: 2.3,     // Gaussian softness of each flake's bump.
-        depositWaveBiasMin: 0.72,     // Minimum wave multiplier so drifts build uneven soft mounds.
-        depositWaveBiasSpan: 0.58,    // Extra wave multiplier range across the natural drift shape.
-        settleRate: 2.4,              // Sideways diffusion rate per second so bumps stay soft.
-        maxSettleStepFactor: 0.42,    // Stability cap for explicit diffusion step per frame.
+        columnWidthPx: 4,               // Horizontal spacing between heightfield columns (CSS px).
+        minColumns: 28,                 // Minimum heightfield samples for narrow boxes.
+        maxColumns: 320,                // Maximum heightfield samples for wide boxes.
+        depositSpreadColumns: 5,        // Neighbor radius (in columns) lifted by each landing flake.
+        depositSigmaColumns: 2.5,       // Gaussian softness of each flake's bump.
+        depositWaveBiasMin: 0.72,       // Minimum wave multiplier so drifts build uneven soft mounds.
+        depositWaveBiasSpan: 0.56,      // Extra wave multiplier range across the natural drift shape.
+        settleRate: 2.6,                // Sideways diffusion rate per second so bumps stay smooth.
+        maxSettleStepFactor: 0.42,      // Stability cap for explicit diffusion step per frame.
 
         // Picking up and consuming snow with snowballs.
-        minPickupHeightPx: 2.0,       // Minimum local cap height required to scoop a new snowball.
-        pickupExtraHitTopPx: 10,      // Extra generous vertical grab tolerance above the cap crest.
-        pickupExtraHitBottomPx: 12,   // Extra vertical grab tolerance slightly below the box top edge.
-        pickupScoopMaxPx: 12,         // Maximum local cap depth scooped when starting a drag.
-        rollConsumeMaxPxPerSec: 18,   // Max cap height consumed per second while rolling over snow.
-        rollContactHeightSlackPx: 8,  // Distance tolerance above cap surface to count as rolling on snow.
+        minPickupHeightPx: 1.8,         // Minimum local cap height required to scoop a new snowball.
+        pickupExtraHitTopPx: 12,        // Extra vertical grab tolerance above the cap crest.
+        pickupExtraHitBottomPx: 12,     // Extra vertical grab tolerance slightly below the box top edge.
+        pickupScoopMaxPx: 16,           // Local cap depth scooped when starting a drag.
+        rollConsumeMaxPxPerSec: 22,     // Max cap height consumed per second while rolling over snow.
+        rollContactHeightSlackPx: 10,   // Distance tolerance above cap surface to count as rolling on snow.
+        scoopPuffCount: 8,              // Tiny crisp flecks puffed when lifting a fresh snowball.
 
         // Corner wrapping and organic wave contours (inspired by soft holiday drifts).
         cornerOverhangPx: 2,          // Slight horizontal overhang past outer left/right border.
@@ -198,18 +202,18 @@
         shadowOffsetYPx: 2,           // Downward offset for the underside contact shadow.
         rimLineWidthPx: 1,            // Thickness of the faint crest/edge definition line.
 
-        // Dark-theme snow cap palette.
+        // Dark-theme snow cap palette (clean matte anti-aliased silhouette, no hard border).
         darkPalette: {
-          topColor: "#eef2f6",        // Bright crisp snow along the top mounds.
-          midColor: "#e2e6eb",        // Soft matte white-grey midtone.
-          bottomColor: "#d3d8e0",     // Gently shaded lower lip overlapping the box.
-          innerShadeColor: "rgba(168, 178, 194, 0.28)", // Soft sculpted mound shadow.
-          backRidgeColor: "rgba(196, 204, 214, 0.35)",  // Faint background drift layer.
-          shadowColor: "rgba(0, 0, 0, 0.28)",           // Contact shadow onto dark box.
-          rimColor: "rgba(255, 255, 255, 0.35)",        // Subtle top highlight edge.
-          bottomEdgeColor: "rgba(0, 0, 0, 0.12)",       // Subtle lower lip definition.
-          grainDarkColor: "rgba(130, 140, 155, 0.28)",  // Darker matte grain specks.
-          grainLightColor: "rgba(255, 255, 255, 0.55)", // Lighter sparkling grain specks.
+          topColor: "#f2f3f5",        // Bright crisp off-white along the top crest.
+          midColor: "#e3e5e8",        // Soft matte cool-grey midtone.
+          bottomColor: "#cfd3d8",     // Faint cool underside shadow band.
+          innerShadeColor: "rgba(176, 184, 196, 0.24)", // Soft sculpted mound shadow.
+          backRidgeColor: "rgba(202, 208, 216, 0.28)",  // Faint background drift layer.
+          shadowColor: "rgba(0, 0, 0, 0.22)",           // Subtle contact shadow onto dark box.
+          rimColor: "rgba(255, 255, 255, 0)",           // No harsh outline on dark mode (matches Claude).
+          bottomEdgeColor: "rgba(0, 0, 0, 0)",          // Clean anti-aliased bottom edge.
+          grainDarkColor: "rgba(136, 144, 156, 0.24)",  // Mottled matte dark speckles.
+          grainLightColor: "rgba(255, 255, 255, 0.45)", // Fine bright speckles.
         },
 
         // Light-theme snow cap palette (cool shadows keep white snow crisp on light boxes).
@@ -279,34 +283,35 @@
         lobeWeightA: 0.65,            // Relative weight of first harmonic lobe.
         lobeWeightB: 0.35,            // Relative weight of second harmonic lobe.
 
-        // Powdered snow burst particles.
-        powderCountMin: 18,           // Minimum powder particles spawned per burst.
-        powderCountMax: 30,           // Maximum powder particles spawned per burst.
-        powderSpeedMin: 45,           // Minimum outward burst speed (CSS px/s).
-        powderSpeedMax: 210,          // Maximum outward burst speed (CSS px/s).
-        powderUpwardBiasPx: 70,       // Slight upward puff added to burst velocities.
-        powderGravity: 150,           // Gentle downward drift gravity for powder (CSS px/s²).
-        powderDrag: 2.1,              // Air resistance slowing burst particles quickly.
-        powderMinRadius: 1.4,         // Smallest powder puff radius (CSS px).
-        powderMaxRadius: 4.4,         // Largest powder puff radius (CSS px).
-        powderLifeMinSeconds: 0.75,   // Shortest particle lifetime before fading out.
-        powderLifeMaxSeconds: 1.55,   // Longest particle lifetime before fading out.
+        // Powdered snow burst particles (dense dome spray of crisp flecks & tiny clumps).
+        powderCountMin: 52,           // Minimum powder particles spawned per burst.
+        powderCountMax: 74,           // Maximum powder particles spawned per burst.
+        powderSpeedMin: 40,           // Minimum outward burst speed (CSS px/s).
+        powderSpeedMax: 240,          // Maximum outward burst speed (CSS px/s).
+        powderUpwardBiasPx: 95,       // Upward dome puff matching Claude's burst spray.
+        powderGravity: 210,           // Gentle downward drift gravity for powder (CSS px/s²).
+        powderDrag: 2.3,              // Air resistance slowing burst particles into a lingering cloud.
+        powderMinRadius: 0.9,         // Tiny crisp speck radius (CSS px).
+        powderMaxRadius: 4.0,         // Larger irregular snow clump radius (CSS px).
+        powderClumpChance: 0.22,      // Fraction of burst particles drawn as tiny irregular clumps.
+        powderLifeMinSeconds: 0.65,   // Shortest particle lifetime before fading out.
+        powderLifeMaxSeconds: 1.45,   // Longest particle lifetime before fading out.
         powderSwayAmpPx: 14,          // Gentle sideways flutter as powder drifts down.
         powderSwayFreq: 3.2,          // Flutter frequency in radians/s.
 
         // Ball rendering shading and original cozy snowman accessories.
-        shadowBlurPx: 5,              // Soft contact shadow blur under grounded balls/snowmen.
+        shadowBlurPx: 4,              // Soft contact shadow blur under grounded balls/snowmen.
         shadowOffsetYPx: 2,           // Downward shadow offset.
-        outlineWidthPx: 1,            // Subtle edge stroke for visibility in light theme.
-        grainOpacity: 0.22,           // Rotating grain overlay opacity inside each ball.
+        outlineWidthPx: 1,            // Subtle edge stroke (used on light theme only).
+        grainOpacity: 0.24,           // Rotating grain overlay opacity inside each ball.
 
         darkPalette: {
-          highlight: "#f7fafd",       // Upper-left lit snow highlight on balls.
-          midtone: "#e2e8f0",         // Soft matte body color.
-          shade: "#bcc8d8",           // Cool underside shadow for round 3D feel.
-          outline: "rgba(255, 255, 255, 0.32)", // Subtle rim highlight.
-          shadow: "rgba(0, 0, 0, 0.32)",        // Ground shadow on dark theme.
-          powderColor: "#edf3fa",     // Powder puff color.
+          highlight: "#f5f6f8",       // Upper-left lit matte highlight on balls.
+          midtone: "#e5e7ea",         // Soft matte off-white body color matching cap.
+          shade: "#cfd3d8",           // Cool crescent underside shadow.
+          outline: "rgba(255, 255, 255, 0)",    // No dark/hard outline on dark mode (matches Claude).
+          shadow: "rgba(0, 0, 0, 0.24)",        // Subtle contact shadow.
+          powderColor: "#f6f7f9",     // Crisp bright white flecks/clumps on dark background.
         },
         lightPalette: {
           highlight: "#ffffff",       // Bright lit highlight.

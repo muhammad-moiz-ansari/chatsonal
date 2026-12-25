@@ -47,27 +47,6 @@
     return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
   }
 
-  function createFlakeSprite(cfg) {
-    const size = cfg.spriteSizePx;
-    const center = size / 2;
-    const canvas = document.createElement("canvas");
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext("2d");
-
-    const gradient = ctx.createRadialGradient(center, center, 0, center, center, center);
-    gradient.addColorStop(0, cfg.flakeColor);
-    gradient.addColorStop(cfg.spriteCoreStop, cfg.flakeColor);
-    gradient.addColorStop(cfg.spriteMidStop, hexToRgba(cfg.flakeColor, cfg.flakeGlowAlpha));
-    gradient.addColorStop(1, hexToRgba(cfg.flakeColor, 0));
-
-    ctx.fillStyle = gradient;
-    ctx.beginPath();
-    ctx.arc(center, center, center, 0, Math.PI * 2);
-    ctx.fill();
-    return canvas;
-  }
-
   function createGrainTile(capCfg, palette) {
     const size = capCfg.grainTileSizePx;
     const canvas = document.createElement("canvas");
@@ -386,6 +365,8 @@
       const colStep = bounds.width / (this.columns - 1);
       const startX = worldX - radiusPx;
       const endX = worldX + radiusPx;
+      const minResidualBase =
+        typeof capCfg.minResidualHeightPx === "number" ? capCfg.minResidualHeightPx : 0;
       let consumedArea = 0;
 
       for (let i = 0; i < this.columns; i += 1) {
@@ -395,7 +376,10 @@
         }
         const norm = (colX - worldX) / radiusPx;
         const weight = Math.max(0, 1 - norm * norm);
-        const take = Math.min(this.heights[i], maxDepthPx * weight);
+        // Leave a delicate residual ribbon (like claude.ai/new) instead of tearing gaps.
+        const floorH = Math.min(this.heights[i], minResidualBase * this.shoulderFactors[i]);
+        const available = Math.max(0, this.heights[i] - floorH);
+        const take = Math.min(available, maxDepthPx * weight);
         if (take > 0) {
           this.heights[i] -= take;
           consumedArea += take * colStep;
@@ -404,7 +388,7 @@
       return consumedArea;
     },
 
-    update(dt, landRect, capCfg) {
+    update(dt, landRect, capCfg, ambientScale) {
       if (!landRect) {
         this.reset();
         return;
@@ -412,6 +396,23 @@
       this._ensureGrid(landRect, capCfg);
       if (this.columns < 3 || dt <= 0) {
         return;
+      }
+
+      // Smooth steady accumulation while snow falls (matches Claude's 0px -> thick cap in ~15-25s).
+      const rate = capCfg.ambientAccumulationPxPerSec || 0;
+      const scale = typeof ambientScale === "number" ? Math.max(0, ambientScale) : 0;
+      if (rate > 0 && scale > 0) {
+        const baseGain = rate * scale * dt;
+        for (let i = 0; i < this.columns; i += 1) {
+          const shoulder = this.shoulderFactors[i];
+          const colMax = capCfg.maxHeight * shoulder;
+          if (this.heights[i] < colMax) {
+            this.heights[i] = Math.min(
+              colMax,
+              this.heights[i] + baseGain * this.waveBias[i] * shoulder
+            );
+          }
+        }
       }
 
       const stepFactor = Math.min(capCfg.maxSettleStepFactor, capCfg.settleRate * dt);
@@ -890,17 +891,12 @@
     nextUnitId: 1,
     targetCount: 0,
     elapsedSeconds: 0,
-    sprite: null,
     overrides: {},
 
     // Active drag state.
     drag: null,
 
     init(env) {
-      const cfg = env.config.winter;
-      if (!this.sprite) {
-        this.sprite = createFlakeSprite(cfg);
-      }
       if (env && env.overrides) {
         this.overrides = env.overrides;
       }
@@ -1020,18 +1016,28 @@
       }
     },
 
-    _spawnPowder(x, y, radius, baseVx, baseVy, ballCfg) {
-      const count = Math.round(randomBetween(ballCfg.powderCountMin, ballCfg.powderCountMax));
+    _spawnPowder(x, y, radius, baseVx, baseVy, ballCfg, customCount) {
+      const count =
+        typeof customCount === "number"
+          ? customCount
+          : Math.round(randomBetween(ballCfg.powderCountMin, ballCfg.powderCountMax));
       for (let i = 0; i < count; i += 1) {
         const angle = Math.random() * Math.PI * 2;
         const speed = randomBetween(ballCfg.powderSpeedMin, ballCfg.powderSpeedMax);
         const life = randomBetween(ballCfg.powderLifeMinSeconds, ballCfg.powderLifeMaxSeconds);
+        const isClump = Math.random() < (ballCfg.powderClumpChance || 0);
+        const r = isClump
+          ? randomBetween((ballCfg.powderMinRadius + ballCfg.powderMaxRadius) * 0.45, ballCfg.powderMaxRadius)
+          : randomBetween(ballCfg.powderMinRadius, (ballCfg.powderMinRadius + ballCfg.powderMaxRadius) * 0.55);
         this.powder.push({
-          x: x + Math.cos(angle) * Math.random() * radius * 0.65,
-          y: y + Math.sin(angle) * Math.random() * radius * 0.65,
-          vx: Math.cos(angle) * speed + baseVx * 0.25,
-          vy: Math.sin(angle) * speed - ballCfg.powderUpwardBiasPx + baseVy * 0.15,
-          radius: randomBetween(ballCfg.powderMinRadius, ballCfg.powderMaxRadius),
+          x: x + Math.cos(angle) * Math.random() * radius * 0.6,
+          y: y + Math.sin(angle) * Math.random() * radius * 0.6,
+          vx: Math.cos(angle) * speed + baseVx * 0.2,
+          vy: Math.sin(angle) * speed - ballCfg.powderUpwardBiasPx + baseVy * 0.12,
+          radius: r,
+          aspect: randomBetween(0.55, 0.95),
+          angle: Math.random() * Math.PI * 2,
+          spin: randomBetween(-2.2, 2.2),
           age: 0,
           life,
           phase: Math.random() * Math.PI * 2,
@@ -1140,6 +1146,17 @@
             );
             const ball = this._createBall(x, Math.min(y, surfaceY), ballCfg.minBallRadius);
             this._growBallFromSnow(ball, consumedArea, ballCfg);
+            if (capCfg.scoopPuffCount > 0) {
+              this._spawnPowder(
+                x,
+                surfaceY,
+                ball.radius * 0.6,
+                0,
+                0,
+                ballCfg,
+                capCfg.scoopPuffCount
+              );
+            }
             const unit = this._createUnit([ball], 0, 0, 0);
             this.units.push(unit);
             this.drag = {
@@ -1238,6 +1255,9 @@
         x: randomBetween(0, env.width),
         y: randomY ? randomBetween(0, env.height) : -cfg.spawnAboveTopPx - Math.random() * radius,
         radius,
+        aspect: randomBetween(cfg.flakeAspectMin, cfg.flakeAspectMax),
+        angle: Math.random() * Math.PI * 2,
+        spin: randomBetween(-cfg.flakeSpinMaxRadPerSec, cfg.flakeSpinMaxRadPerSec),
         depth,
         fallSpeed: baseSpeed * jitter,
         opacity,
@@ -1664,6 +1684,7 @@
         const sway = Math.sin(p.age * ballCfg.powderSwayFreq + p.phase) * ballCfg.powderSwayAmpPx;
         p.x += (p.vx + sway) * dt;
         p.y += p.vy * dt;
+        p.angle += p.spin * dt;
         this.powder[writeIdx] = p;
         writeIdx += 1;
       }
@@ -1680,7 +1701,9 @@
 
       const landRect = env.layout && env.layout.landRect ? env.layout.landRect : null;
       const overlayRects = env.layout && env.layout.overlayRects ? env.layout.overlayRects : [];
-      snowCap.update(dt, landRect, cfg.snowCap);
+      const refCount = Math.max(1, cfg.snowCap.ambientRateRefCount || 42);
+      const ambientScale = this.targetCount > 0 ? this.targetCount / refCount : 0;
+      snowCap.update(dt, landRect, cfg.snowCap, ambientScale);
 
       const pointer = env.pointer;
       const hasWind = pointer && pointer.active && (pointer.vx !== 0 || pointer.vy !== 0);
@@ -1724,6 +1747,7 @@
 
         flake.x += (drift + cfg.prevailingWindPxPerSec + flake.windVx) * dt;
         flake.y += (flake.fallSpeed + flake.windVy) * dt;
+        flake.angle += flake.spin * dt;
 
         if (this._tryLandFlake(flake, prevY, landRect, overlayRects, cfg)) {
           this._respawnFlake(flake, env);
@@ -1807,7 +1831,7 @@
     },
 
     render(ctx, env) {
-      if (!ctx || !this.sprite) {
+      if (!ctx) {
         return;
       }
       const cfg = env.config.winter;
@@ -1819,8 +1843,11 @@
 
       const fadeHeight = Math.max(cfg.bottomFadeMinPx, env.height * cfg.bottomFadeRatio);
       const fadeStartY = env.height - fadeHeight;
+      const flakeColor = isDarkMode ? cfg.flakeColor : cfg.flakeLightThemeColor;
 
-      // 1. Draw falling snow flakes.
+      // 1. Draw falling snow flecks (small tilted irregular ovals like claude.ai/new).
+      ctx.save();
+      ctx.fillStyle = flakeColor;
       for (let i = 0; i < this.flakes.length; i += 1) {
         const flake = this.flakes[i];
         let alpha = flake.opacity;
@@ -1831,11 +1858,20 @@
         if (alpha <= 0) {
           continue;
         }
-        const drawSize = flake.radius * cfg.spriteRadiusScale;
         ctx.globalAlpha = alpha;
-        ctx.drawImage(this.sprite, flake.x - drawSize / 2, flake.y - drawSize / 2, drawSize, drawSize);
+        ctx.beginPath();
+        ctx.ellipse(
+          flake.x,
+          flake.y,
+          flake.radius,
+          flake.radius * flake.aspect,
+          flake.angle,
+          0,
+          Math.PI * 2
+        );
+        ctx.fill();
       }
-      ctx.globalAlpha = 1;
+      ctx.restore();
 
       // 2. Erase all excluded UI regions (sidebar, top bar, buttons, messages, input interior).
       if (excludeRects.length > 0) {
@@ -1850,31 +1886,46 @@
         ctx.restore();
       }
 
-      // 3. Draw dynamic snow cap on the top edge of the input box.
+      const capPalette = isDarkMode ? cfg.snowCap.darkPalette : cfg.snowCap.lightPalette;
+      const ballPalette = isDarkMode ? ballCfg.darkPalette : ballCfg.lightPalette;
+      const draggedUnit = this.drag ? this.drag.unit : null;
+      const grainPattern =
+        this.units.length > 0
+          ? snowCap.getGrainPattern(ctx, cfg.snowCap, capPalette, isDarkMode)
+          : null;
+
+      // 3. Draw resting snowballs & snowmen FIRST so the snow cap overlaps and buries
+      // their bottom edge naturally as snow accumulates (matches claude.ai/new).
+      for (let u = 0; u < this.units.length; u += 1) {
+        const unit = this.units[u];
+        if (unit === draggedUnit) {
+          continue;
+        }
+        for (let i = 0; i < unit.balls.length; i += 1) {
+          this._renderBall(ctx, unit.balls[i], ballCfg, ballPalette, grainPattern);
+        }
+        if (unit.balls.length >= 2) {
+          drawSnowmanAccessories(ctx, unit, ballCfg, this.elapsedSeconds);
+        }
+      }
+
+      // 4. Draw dynamic snow cap IN FRONT of resting snowballs.
       if (landRect) {
         snowCap.render(ctx, landRect, cfg.snowCap, isDarkMode);
       }
 
-      // 4. Draw snowballs and stacked snowmen.
-      if (this.units.length > 0) {
-        const capPalette = isDarkMode ? cfg.snowCap.darkPalette : cfg.snowCap.lightPalette;
-        const ballPalette = isDarkMode ? ballCfg.darkPalette : ballCfg.lightPalette;
-        const grainPattern = snowCap.getGrainPattern(ctx, cfg.snowCap, capPalette, isDarkMode);
-
-        for (let u = 0; u < this.units.length; u += 1) {
-          const unit = this.units[u];
-          for (let i = 0; i < unit.balls.length; i += 1) {
-            this._renderBall(ctx, unit.balls[i], ballCfg, ballPalette, grainPattern);
-          }
-          if (unit.balls.length >= 2) {
-            drawSnowmanAccessories(ctx, unit, ballCfg, this.elapsedSeconds);
-          }
+      // 5. Draw actively dragged ball/snowman IN FRONT of the snow cap for crisp pickup feel.
+      if (draggedUnit) {
+        for (let i = 0; i < draggedUnit.balls.length; i += 1) {
+          this._renderBall(ctx, draggedUnit.balls[i], ballCfg, ballPalette, grainPattern);
+        }
+        if (draggedUnit.balls.length >= 2) {
+          drawSnowmanAccessories(ctx, draggedUnit, ballCfg, this.elapsedSeconds);
         }
       }
 
-      // 5. Draw powdered snow burst particles.
+      // 6. Draw powdered snow burst flecks & tiny irregular clumps in front of greeting text.
       if (this.powder.length > 0) {
-        const ballPalette = isDarkMode ? ballCfg.darkPalette : ballCfg.lightPalette;
         ctx.save();
         ctx.fillStyle = ballPalette.powderColor;
         for (let i = 0; i < this.powder.length; i += 1) {
@@ -1885,13 +1936,21 @@
           }
           ctx.globalAlpha = alpha;
           ctx.beginPath();
-          ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+          ctx.ellipse(
+            p.x,
+            p.y,
+            p.radius,
+            p.radius * (p.aspect || 0.8),
+            p.angle || 0,
+            0,
+            Math.PI * 2
+          );
           ctx.fill();
         }
         ctx.restore();
       }
 
-      // 6. Keep higher-level overlays (sidebar, top bar, messages, buttons) above the cap & balls.
+      // 7. Keep higher-level overlays (sidebar, top bar, messages, buttons) above the cap & balls.
       if ((landRect || this.units.length > 0 || this.powder.length > 0) && overlayRects.length > 0) {
         ctx.save();
         ctx.globalCompositeOperation = "destination-out";
