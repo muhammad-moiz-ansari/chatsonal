@@ -34,6 +34,8 @@
 
   let enabled = config.defaultEnabled;
   let storedAmount = null;
+  let storedMaxBallSize = null;
+  let storedMaxBalls = null;
 
   function getEffectiveAmount() {
     if (typeof storedAmount === "number") {
@@ -44,8 +46,22 @@
       : config.amount.defaultCount;
   }
 
+  function getEffectiveOptions() {
+    return {
+      maxBallSize:
+        typeof storedMaxBallSize === "number"
+          ? storedMaxBallSize
+          : config.snowballs.maxBallSize,
+      maxBalls:
+        typeof storedMaxBalls === "number"
+          ? storedMaxBalls
+          : config.snowballs.maxBalls,
+    };
+  }
+
   function applyState() {
     engine.setAmount(getEffectiveAmount());
+    engine.applyOptions(getEffectiveOptions());
     if (enabled) {
       engine.start();
     } else {
@@ -54,7 +70,12 @@
   }
 
   function loadInitialSettings() {
-    const keys = [config.storageKeys.enabled, config.storageKeys.amount];
+    const keys = [
+      config.storageKeys.enabled,
+      config.storageKeys.amount,
+      config.storageKeys.maxBallSize,
+      config.storageKeys.maxBalls,
+    ];
     chrome.storage.local.get(keys, (items) => {
       if (chrome.runtime.lastError) {
         applyState();
@@ -65,6 +86,12 @@
       }
       if (typeof items[config.storageKeys.amount] === "number") {
         storedAmount = items[config.storageKeys.amount];
+      }
+      if (typeof items[config.storageKeys.maxBallSize] === "number") {
+        storedMaxBallSize = items[config.storageKeys.maxBallSize];
+      }
+      if (typeof items[config.storageKeys.maxBalls] === "number") {
+        storedMaxBalls = items[config.storageKeys.maxBalls];
       }
       applyState();
     });
@@ -84,6 +111,19 @@
       const next = changes[config.storageKeys.amount].newValue;
       storedAmount = typeof next === "number" ? next : null;
       changed = true;
+    }
+    if (changes[config.storageKeys.maxBallSize]) {
+      const next = changes[config.storageKeys.maxBallSize].newValue;
+      storedMaxBallSize = typeof next === "number" ? next : null;
+      changed = true;
+    }
+    if (changes[config.storageKeys.maxBalls]) {
+      const next = changes[config.storageKeys.maxBalls].newValue;
+      storedMaxBalls = typeof next === "number" ? next : null;
+      changed = true;
+    }
+    if (changes[config.storageKeys.clearToken] && changes[config.storageKeys.clearToken].newValue) {
+      engine.clearSnowballs();
     }
     if (changed) {
       applyState();

@@ -37,6 +37,13 @@
         hasPrevious: false,
       };
 
+      this.dragging = false;
+      this.dragMoved = false;
+      this.dragStartX = 0;
+      this.dragStartY = 0;
+      this.suppressClickUntil = 0;
+      this.previousBodyCursor = "";
+
       this.layout = {
         excludeRects: [],
         overlayRects: [],
@@ -47,8 +54,11 @@
       this.layoutDirty = true;
 
       this._onResize = this._handleResize.bind(this);
+      this._onPointerDown = this._handlePointerDown.bind(this);
       this._onPointerMove = this._handlePointerMove.bind(this);
+      this._onPointerUp = this._handlePointerUp.bind(this);
       this._onPointerLeave = this._handlePointerLeave.bind(this);
+      this._onClickCapture = this._handleClickCapture.bind(this);
       this._onVisibilityChange = this._handleVisibilityChange.bind(this);
       this._onFrame = this._frame.bind(this);
     }
@@ -87,6 +97,18 @@
       }
     }
 
+    applyOptions(options) {
+      if (this.season && typeof this.season.applyOptions === "function") {
+        this.season.applyOptions(options, this._createEnv(0));
+      }
+    }
+
+    clearSnowballs() {
+      if (this.season && typeof this.season.clearSnowballs === "function") {
+        this.season.clearSnowballs();
+      }
+    }
+
     isRunning() {
       return this.running;
     }
@@ -105,8 +127,12 @@
       }
 
       window.addEventListener("resize", this._onResize, { passive: true });
+      window.addEventListener("pointerdown", this._onPointerDown, { capture: true });
       window.addEventListener("pointermove", this._onPointerMove, { passive: true });
+      window.addEventListener("pointerup", this._onPointerUp, { capture: true });
+      window.addEventListener("pointercancel", this._onPointerUp, { capture: true });
       window.addEventListener("pointerleave", this._onPointerLeave, { passive: true });
+      window.addEventListener("click", this._onClickCapture, { capture: true });
       document.addEventListener("visibilitychange", this._onVisibilityChange);
 
       this.running = true;
@@ -135,9 +161,17 @@
       }
 
       window.removeEventListener("resize", this._onResize);
+      window.removeEventListener("pointerdown", this._onPointerDown, { capture: true });
       window.removeEventListener("pointermove", this._onPointerMove);
+      window.removeEventListener("pointerup", this._onPointerUp, { capture: true });
+      window.removeEventListener("pointercancel", this._onPointerUp, { capture: true });
       window.removeEventListener("pointerleave", this._onPointerLeave);
+      window.removeEventListener("click", this._onClickCapture, { capture: true });
       document.removeEventListener("visibilitychange", this._onVisibilityChange);
+
+      this._endDragCursor();
+      this.dragging = false;
+      this.dragMoved = false;
 
       if (this.site && typeof this.site.detach === "function") {
         this.site.detach();
@@ -195,6 +229,44 @@
       this.layoutDirty = true;
     }
 
+    _handlePointerDown(event) {
+      if (!this.running || event.button !== 0 || !this.season) {
+        return;
+      }
+      if (typeof this.season.onPointerDown !== "function") {
+        return;
+      }
+      const now = performance.now();
+      this._refreshLayoutIfNeeded(now);
+      const env = this._createEnv(now);
+      const claimed = this.season.onPointerDown(event.clientX, event.clientY, env);
+      if (!claimed) {
+        return;
+      }
+
+      event.preventDefault();
+      event.stopPropagation();
+
+      this.dragging = true;
+      this.dragMoved = false;
+      this.dragStartX = event.clientX;
+      this.dragStartY = event.clientY;
+      this.pointer.active = true;
+      this.pointer.x = event.clientX;
+      this.pointer.y = event.clientY;
+      this.pointer.lastX = event.clientX;
+      this.pointer.lastY = event.clientY;
+      this.pointer.lastTime = now;
+      this.pointer.vx = 0;
+      this.pointer.vy = 0;
+      this.pointer.hasPrevious = true;
+
+      if (document.body) {
+        this.previousBodyCursor = document.body.style.cursor;
+        document.body.style.cursor = "grabbing";
+      }
+    }
+
     _handlePointerMove(event) {
       const now = performance.now();
       const x = event.clientX;
@@ -218,6 +290,46 @@
       this.pointer.lastY = y;
       this.pointer.lastTime = now;
       this.pointer.hasPrevious = true;
+
+      if (this.dragging && this.season && typeof this.season.onPointerMove === "function") {
+        const moved = Math.hypot(x - this.dragStartX, y - this.dragStartY);
+        if (moved >= this.config.snowballs.dragMinDistancePx) {
+          this.dragMoved = true;
+        }
+        this.season.onPointerMove(x, y, this._createEnv(now));
+      }
+    }
+
+    _handlePointerUp(event) {
+      if (!this.dragging) {
+        return;
+      }
+      const now = performance.now();
+      const env = this._createEnv(now);
+      if (this.season && typeof this.season.onPointerUp === "function") {
+        this.season.onPointerUp(event.clientX, event.clientY, this.pointer.vx, this.pointer.vy, env);
+      }
+
+      if (this.dragMoved) {
+        this.suppressClickUntil = now + this.config.snowballs.clickSuppressMs;
+      }
+      this.dragging = false;
+      this.dragMoved = false;
+      this._endDragCursor();
+    }
+
+    _handleClickCapture(event) {
+      if (performance.now() <= this.suppressClickUntil) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.suppressClickUntil = 0;
+      }
+    }
+
+    _endDragCursor() {
+      if (document.body) {
+        document.body.style.cursor = this.previousBodyCursor;
+      }
     }
 
     _handlePointerLeave() {
