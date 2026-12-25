@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Gemini Snow",
+  "version": "1.0",
+  "description": "Falling snow, snowballs and snowmen on Gemini.",
+  "permissions": ["storage"],
+  "action": { "default_popup": "popup.html" },
+  "content_scripts": [
+    { "matches": ["https://gemini.google.com/*"], "js": ["content.js"] }
+  ]
+}
