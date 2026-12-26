@@ -147,8 +147,10 @@
 
   /**
    * Builds a smooth, slightly lumpy yet mostly round closed contour for a snowball.
+   * When landRect is provided, vertices that would poke inside the rounded chat box
+   * are clamped flush to the outer boundary for pixel-accurate edge-to-edge contact.
    */
-  function traceBallContour(ctx, ball, ballCfg) {
+  function traceBallContour(ctx, ball, ballCfg, landRect) {
     const segments = ballCfg.contourSegments;
     const twoPi = Math.PI * 2;
     const points = new Array(segments);
@@ -160,10 +162,17 @@
       const radiusScale = 1 + ballCfg.lumpiness * (lobeA + lobeB);
       const r = ball.radius * radiusScale;
       const worldAngle = localAngle + ball.rotation;
-      points[i] = {
-        x: ball.x + Math.cos(worldAngle) * r,
-        y: ball.y + Math.sin(worldAngle) * r,
-      };
+      let px = ball.x + Math.cos(worldAngle) * r;
+      let py = ball.y + Math.sin(worldAngle) * r;
+
+      if (landRect) {
+        const hit = roundedRectCollision(px, py, 0, landRect);
+        if (hit && hit.penetration > 0) {
+          px += hit.nx * hit.penetration;
+          py += hit.ny * hit.penetration;
+        }
+      }
+      points[i] = { x: px, y: py };
     }
 
     const firstMidX = (points[segments - 1].x + points[0].x) / 2;
@@ -206,25 +215,44 @@
     },
 
     _getBounds(landRect, capCfg) {
-      const left = landRect.left - capCfg.cornerOverhangPx;
-      const right = landRect.right + capCfg.cornerOverhangPx;
-      const width = Math.max(0, right - left);
       const cornerRadius = clamp(
-        landRect.radius || capCfg.minCornerWrapPx,
-        capCfg.minCornerWrapPx,
-        Math.max(capCfg.minCornerWrapPx, width * capCfg.maxCornerWrapRatio)
+        landRect.radius || 0,
+        0,
+        Math.min(landRect.width, landRect.height) / 2
       );
-      const wrapDropY = clamp(
-        cornerRadius * capCfg.cornerWrapDropRatio,
-        capCfg.minCornerWrapDropPx,
-        capCfg.maxCornerWrapDropPx
-      );
+      const innerLeft = landRect.left + cornerRadius;
+      const innerRight = landRect.right - cornerRadius;
+      const maxAngle = typeof capCfg.maxWrapAngleRad === "number" ? capCfg.maxWrapAngleRad : 1.02;
+      const wrapSpan = cornerRadius * Math.sin(maxAngle);
+      const left = innerLeft - wrapSpan;
+      const right = innerRight + wrapSpan;
+      const width = Math.max(0, right - left);
       const shoulderWidth = clamp(
-        width * capCfg.shoulderWidthRatio,
+        wrapSpan > 0 ? wrapSpan : capCfg.shoulderMinWidthPx,
         capCfg.shoulderMinWidthPx,
         capCfg.shoulderMaxWidthPx
       );
-      return { left, right, width, cornerRadius, wrapDropY, shoulderWidth };
+      return { left, right, width, cornerRadius, innerLeft, innerRight, wrapSpan, shoulderWidth };
+    },
+
+    /**
+     * Exact outer circular-arc Y coordinate of the rounded/pill input box top edge at x.
+     */
+    _rimYAt(x, landRect, bounds) {
+      const r = bounds.cornerRadius;
+      if (r <= 0) {
+        return landRect.top;
+      }
+      let dx = 0;
+      if (x < bounds.innerLeft) {
+        dx = Math.min(r, bounds.innerLeft - x);
+      } else if (x > bounds.innerRight) {
+        dx = Math.min(r, x - bounds.innerRight);
+      }
+      if (dx <= 0) {
+        return landRect.top;
+      }
+      return landRect.top + r - Math.sqrt(Math.max(0, r * r - dx * dx));
     },
 
     _rawWave(u, capCfg, phaseShift) {
@@ -326,7 +354,8 @@
       if (!landRect) {
         return 0;
       }
-      return landRect.top - this.heightAt(worldX, landRect, capCfg);
+      const bounds = this._getBounds(landRect, capCfg);
+      return this._rimYAt(worldX, landRect, bounds) - this.heightAt(worldX, landRect, capCfg);
     },
 
     deposit(worldX, flakeRadius, landRect, capCfg) {
@@ -509,12 +538,13 @@
         const h = this.heights[idx];
         const shoulder = this.shoulderFactors[idx];
         const depthScale = clamp(h / capCfg.fullThicknessRefPx, 0, 1);
+        const rimY = this._rimYAt(x, landRect, bounds);
 
         if (h > peakHeight) {
           peakHeight = h;
         }
 
-        // Taper height gently down at outer corners and at edges of scooped gaps.
+        // Taper smoothly to zero at outer pill tips and at edges of any gap.
         let edgeTaper = 1;
         if (k === 0 && startIdx > 0) {
           edgeTaper = 0;
@@ -523,26 +553,29 @@
         }
 
         const effectiveH = h * edgeTaper;
-        const wrapOffset =
-          edgeTaper > 0 ? bounds.wrapDropY * (1 - shoulder) * depthScale : 0;
-        const topY = landRect.top - effectiveH + wrapOffset;
+        const topY = rimY - effectiveH;
+        // Bottom edge hugs strictly INSIDE the actual pill rim so nothing ever hangs in mid-air.
         const bottomOverlap = Math.max(
-          this.bottomFullOffsets[idx] * depthScale * edgeTaper,
-          capCfg.minCornerThicknessPx * depthScale * edgeTaper - effectiveH + wrapOffset
+          this.bottomFullOffsets[idx] * depthScale * edgeTaper * shoulder,
+          capCfg.minCornerThicknessPx * depthScale * edgeTaper * shoulder - effectiveH
         );
-        const bottomY = landRect.top + bottomOverlap;
+        const bottomY = rimY + Math.max(0, bottomOverlap);
 
         topPoints[k] = { x, y: topY };
         bottomPoints[count - 1 - k] = { x, y: bottomY };
 
+        // Keep back drift strictly inside the flat top interior so nothing floats above pill corners.
+        const inCornerArc = x < bounds.innerLeft || x > bounds.innerRight;
         const shiftedWave =
           (this._rawWave(u, capCfg, capCfg.backRidgePhaseShift) - this._rawWave(u, capCfg, 0)) /
           Math.max(1, capCfg.primaryWaveAmpPx + capCfg.secondaryWaveAmpPx);
-        const backExtra =
-          (capCfg.backRidgeBoostPx + Math.max(0, shiftedWave) * capCfg.backRidgeBoostPx) *
-          depthScale *
-          shoulder *
-          edgeTaper;
+        const backExtra = inCornerArc
+          ? 0
+          : (capCfg.backRidgeBoostPx + Math.max(0, shiftedWave) * capCfg.backRidgeBoostPx) *
+            depthScale *
+            shoulder *
+            shoulder *
+            edgeTaper;
         backTopPoints[k] = { x, y: topY - backExtra };
 
         if (topY < minY) {
@@ -628,22 +661,27 @@
 
       ctx.restore();
 
-      // 4. Delicate crest and bottom edge definition.
-      ctx.save();
-      ctx.lineJoin = "round";
-      ctx.lineCap = "round";
-      ctx.lineWidth = capCfg.rimLineWidthPx;
+      // 4. Delicate crest and bottom edge definition (skipped when alpha is 0, e.g. dark mode).
+      if (palette.rimColor !== "rgba(255, 255, 255, 0)" || palette.bottomEdgeColor !== "rgba(0, 0, 0, 0)") {
+        ctx.save();
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
+        ctx.lineWidth = capCfg.rimLineWidthPx;
 
-      ctx.beginPath();
-      traceSmoothPoints(ctx, topPoints, true);
-      ctx.strokeStyle = palette.rimColor;
-      ctx.stroke();
-
-      ctx.beginPath();
-      traceSmoothPoints(ctx, bottomPoints, true);
-      ctx.strokeStyle = palette.bottomEdgeColor;
-      ctx.stroke();
-      ctx.restore();
+        if (palette.rimColor !== "rgba(255, 255, 255, 0)") {
+          ctx.beginPath();
+          traceSmoothPoints(ctx, topPoints, true);
+          ctx.strokeStyle = palette.rimColor;
+          ctx.stroke();
+        }
+        if (palette.bottomEdgeColor !== "rgba(0, 0, 0, 0)") {
+          ctx.beginPath();
+          traceSmoothPoints(ctx, bottomPoints, true);
+          ctx.strokeStyle = palette.bottomEdgeColor;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
     },
   };
 
@@ -893,8 +931,10 @@
     elapsedSeconds: 0,
     overrides: {},
 
-    // Active drag state.
+    // Active drag and hover-brush state.
     drag: null,
+    hoverAccumArea: 0,
+    hoverCooldown: 0,
 
     init(env) {
       if (env && env.overrides) {
@@ -909,6 +949,8 @@
       this.units = [];
       this.powder = [];
       this.drag = null;
+      this.hoverAccumArea = 0;
+      this.hoverCooldown = 0;
       this.elapsedSeconds = 0;
       snowCap.reset();
     },
@@ -917,6 +959,8 @@
       this.units = [];
       this.powder = [];
       this.drag = null;
+      this.hoverAccumArea = 0;
+      this.hoverCooldown = 0;
     },
 
     getSnowCap() {
@@ -1065,18 +1109,105 @@
       }
     },
 
-    _growBallFromSnow(ball, consumedArea, ballCfg) {
+    _growBallFromSnow(ball, consumedArea, ballCfg, landRect) {
       if (consumedArea <= 0) {
         return;
       }
       const maxSize = this._getMaxBallSize(ballCfg);
-      if (ball.radius >= maxSize) {
+      if (ball.radius < maxSize) {
+        const newRadius = Math.sqrt(
+          ball.radius * ball.radius + (consumedArea * ballCfg.growthRate) / Math.PI
+        );
+        ball.radius = Math.min(maxSize, newRadius);
+      }
+      // Immediately push the grown ball flush outside the exact rounded box boundary.
+      if (landRect) {
+        const hit = roundedRectCollision(ball.x, ball.y, ball.radius, landRect);
+        if (hit && hit.penetration > 0) {
+          ball.x += hit.nx * hit.penetration;
+          ball.y += hit.ny * hit.penetration;
+        }
+      }
+    },
+
+    /**
+     * Passive hover brush (no click required, matches claude.ai/new):
+     * moving the cursor across the snow cap sweeps snow away with small fleck puffs
+     * and naturally plows up a rolling snowball once enough snow is gathered.
+     */
+    handlePointerHover(x, y, vx, vy, env) {
+      if (this.drag) {
         return;
       }
-      const newRadius = Math.sqrt(
-        ball.radius * ball.radius + (consumedArea * ballCfg.growthRate) / Math.PI
+      const winterCfg = env.config.winter;
+      const capCfg = winterCfg.snowCap;
+      const ballCfg = winterCfg.snowballs;
+      const landRect = env.layout && env.layout.landRect ? env.layout.landRect : null;
+      if (!capCfg.hoverBrushEnabled || !landRect) {
+        return;
+      }
+
+      const bounds = snowCap._getBounds(landRect, capCfg);
+      if (x < bounds.left || x > bounds.right) {
+        return;
+      }
+      const localH = snowCap.heightAt(x, landRect, capCfg);
+      if (localH <= capCfg.minVisibleHeightPx) {
+        return;
+      }
+      const rimY = snowCap._rimYAt(x, landRect, bounds);
+      const surfaceY = rimY - localH;
+      if (
+        y < surfaceY - capCfg.hoverBrushTopSlackPx ||
+        y > rimY + capCfg.hoverBrushBottomSlackPx
+      ) {
+        return;
+      }
+      if (Math.abs(vx) < capCfg.hoverBrushMinSpeedPxPerSec) {
+        return;
+      }
+
+      const consumeDepth = Math.max(0, localH * capCfg.hoverBrushDepthFactor);
+      const consumedArea = snowCap.consume(
+        x,
+        capCfg.hoverBrushRadiusPx,
+        consumeDepth,
+        landRect,
+        capCfg
       );
-      ball.radius = Math.min(maxSize, newRadius);
+      if (consumedArea <= 0) {
+        return;
+      }
+
+      if (Math.random() < capCfg.hoverBrushPuffChance) {
+        const puffCount = Math.round(
+          randomBetween(capCfg.hoverBrushPuffMin, capCfg.hoverBrushPuffMax)
+        );
+        this._spawnPowder(x, surfaceY, capCfg.hoverBrushRadiusPx * 0.5, vx * 0.25, -40, ballCfg, puffCount);
+      }
+
+      this.hoverAccumArea += consumedArea;
+      if (
+        this.hoverCooldown <= 0 &&
+        this.hoverAccumArea >= capCfg.hoverFormBallAreaPx2 &&
+        this._totalBallCount() < this._getMaxBalls(ballCfg)
+      ) {
+        const dir = vx >= 0 ? 1 : -1;
+        const spawnX = clamp(x + dir * ballCfg.minBallRadius, bounds.left, bounds.right);
+        const spawnRimY = snowCap._rimYAt(spawnX, landRect, bounds);
+        const ball = this._createBall(
+          spawnX,
+          spawnRimY - ballCfg.minBallRadius,
+          ballCfg.minBallRadius
+        );
+        this._growBallFromSnow(ball, this.hoverAccumArea, ballCfg, landRect);
+        const initVx = clamp(vx * capCfg.hoverFormBallPushScale, -ballCfg.maxThrowSpeed, ballCfg.maxThrowSpeed);
+        ball.omega = initVx / Math.max(1, ball.radius);
+        const unit = this._createUnit([ball], initVx, 0, 0);
+        this.units.push(unit);
+        this.hoverAccumArea = 0;
+        this.hoverCooldown = capCfg.hoverFormCooldownSeconds;
+      }
     },
 
     handlePointerDown(x, y, env) {
@@ -1131,11 +1262,12 @@
         const bounds = snowCap._getBounds(landRect, capCfg);
         if (x >= bounds.left && x <= bounds.right) {
           const localH = snowCap.heightAt(x, landRect, capCfg);
-          const surfaceY = landRect.top - localH;
+          const rimY = snowCap._rimYAt(x, landRect, bounds);
+          const surfaceY = rimY - localH;
           if (
             localH >= capCfg.minPickupHeightPx &&
             y >= surfaceY - capCfg.pickupExtraHitTopPx &&
-            y <= landRect.top + capCfg.pickupExtraHitBottomPx
+            y <= rimY + capCfg.pickupExtraHitBottomPx
           ) {
             const consumedArea = snowCap.consume(
               x,
@@ -1145,7 +1277,7 @@
               capCfg
             );
             const ball = this._createBall(x, Math.min(y, surfaceY), ballCfg.minBallRadius);
-            this._growBallFromSnow(ball, consumedArea, ballCfg);
+            this._growBallFromSnow(ball, consumedArea, ballCfg, landRect);
             if (capCfg.scoopPuffCount > 0) {
               this._spawnPowder(
                 x,
@@ -1211,8 +1343,17 @@
               landRect,
               capCfg
             );
-            this._growBallFromSnow(base, consumedArea, ballCfg);
+            this._growBallFromSnow(base, consumedArea, ballCfg, landRect);
           }
+        }
+      }
+
+      // Keep dragged single snowball flush against the exact outer rounded box boundary.
+      if (unit.balls.length === 1 && landRect) {
+        const hit = roundedRectCollision(base.x, base.y, base.radius, landRect);
+        if (hit && hit.penetration > 0) {
+          base.x += hit.nx * hit.penetration;
+          base.y += hit.ny * hit.penetration;
         }
       }
 
@@ -1347,6 +1488,22 @@
           return true;
         }
 
+        // Small dust puff on medium landings (matches claude.ai/new video).
+        if (impactSpeed >= ballCfg.impactPuffMinSpeed) {
+          const puffCount = Math.round(
+            randomBetween(ballCfg.impactPuffCountMin, ballCfg.impactPuffCountMax)
+          );
+          this._spawnPowder(
+            strongest.contactX,
+            strongest.contactY,
+            unit.balls[0].radius * 0.5,
+            unit.vx * 0.15,
+            -25,
+            ballCfg,
+            puffCount
+          );
+        }
+
         // Apply restitution (default bounce = 0 -> wet snow thuds with no bounce).
         unit.vx -= (1 + ballCfg.bounce) * vn * strongest.nx;
         unit.vy -= (1 + ballCfg.bounce) * vn * strongest.ny;
@@ -1392,7 +1549,7 @@
               landRect,
               capCfg
             );
-            this._growBallFromSnow(ball, consumedArea, ballCfg);
+            this._growBallFromSnow(ball, consumedArea, ballCfg, landRect);
           }
         }
       }
@@ -1697,6 +1854,9 @@
       }
       const cfg = env.config.winter;
       this.elapsedSeconds += dt;
+      if (this.hoverCooldown > 0) {
+        this.hoverCooldown = Math.max(0, this.hoverCooldown - dt);
+      }
       this._syncFlakeCount(env);
 
       const landRect = env.layout && env.layout.landRect ? env.layout.landRect : null;
@@ -1770,11 +1930,11 @@
       this._updatePowder(dt, cfg.snowballs);
     },
 
-    _renderBall(ctx, ball, ballCfg, ballPalette, grainPattern) {
+    _renderBall(ctx, ball, ballCfg, ballPalette, grainPattern, landRect) {
       ctx.save();
 
       // Contact shadow.
-      traceBallContour(ctx, ball, ballCfg);
+      traceBallContour(ctx, ball, ballCfg, landRect);
       ctx.shadowColor = ballPalette.shadow;
       ctx.shadowBlur = ballCfg.shadowBlurPx;
       ctx.shadowOffsetX = 0;
@@ -1785,7 +1945,7 @@
 
       // 3D lit spherical gradient + rotating grain texture clipped inside lumpy outline.
       ctx.save();
-      traceBallContour(ctx, ball, ballCfg);
+      traceBallContour(ctx, ball, ballCfg, landRect);
       ctx.clip();
 
       const litX = ball.x - ball.radius * 0.34;
@@ -1821,13 +1981,15 @@
       }
       ctx.restore();
 
-      // Subtle rim stroke for light-theme separation.
-      ctx.save();
-      traceBallContour(ctx, ball, ballCfg);
-      ctx.lineWidth = ballCfg.outlineWidthPx;
-      ctx.strokeStyle = ballPalette.outline;
-      ctx.stroke();
-      ctx.restore();
+      // Subtle rim stroke for light-theme separation only.
+      if (ballPalette.outline !== "rgba(255, 255, 255, 0)") {
+        ctx.save();
+        traceBallContour(ctx, ball, ballCfg, landRect);
+        ctx.lineWidth = ballCfg.outlineWidthPx;
+        ctx.strokeStyle = ballPalette.outline;
+        ctx.stroke();
+        ctx.restore();
+      }
     },
 
     render(ctx, env) {
@@ -1902,7 +2064,7 @@
           continue;
         }
         for (let i = 0; i < unit.balls.length; i += 1) {
-          this._renderBall(ctx, unit.balls[i], ballCfg, ballPalette, grainPattern);
+          this._renderBall(ctx, unit.balls[i], ballCfg, ballPalette, grainPattern, landRect);
         }
         if (unit.balls.length >= 2) {
           drawSnowmanAccessories(ctx, unit, ballCfg, this.elapsedSeconds);
@@ -1917,7 +2079,7 @@
       // 5. Draw actively dragged ball/snowman IN FRONT of the snow cap for crisp pickup feel.
       if (draggedUnit) {
         for (let i = 0; i < draggedUnit.balls.length; i += 1) {
-          this._renderBall(ctx, draggedUnit.balls[i], ballCfg, ballPalette, grainPattern);
+          this._renderBall(ctx, draggedUnit.balls[i], ballCfg, ballPalette, grainPattern, landRect);
         }
         if (draggedUnit.balls.length >= 2) {
           drawSnowmanAccessories(ctx, draggedUnit, ballCfg, this.elapsedSeconds);

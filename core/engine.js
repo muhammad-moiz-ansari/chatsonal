@@ -309,6 +309,22 @@
       const now = this._updatePointerVelocity(event);
 
       if (this.activePointerId !== event.pointerId) {
+        // Passive cursor-brush interaction (no click required) over snow cap.
+        if (
+          this.running &&
+          this.activePointerId === null &&
+          this.season &&
+          typeof this.season.handlePointerHover === "function"
+        ) {
+          this._refreshLayoutIfNeeded(now);
+          this.season.handlePointerHover(
+            event.clientX,
+            event.clientY,
+            this.pointer.vx,
+            this.pointer.vy,
+            this._createEnv(now)
+          );
+        }
         return;
       }
       if (

@@ -104,10 +104,10 @@
       // Occlusion masking (excluded elements never have snow drawn over them).
       excludePaddingPx: 2,            // Padding added around general excluded element boxes.
       defaultExcludeRadiusPx: 8,      // Corner radius for general excluded element boxes.
-      inputMaskPaddingX: 2,           // Horizontal padding on the chat input box exclusion mask.
-      inputMaskPaddingBottom: 2,      // Bottom padding on the chat input box exclusion mask.
-      inputMaskPaddingTop: 0,         // Top padding kept flush so landed flakes sit on the rim.
-      inputCornerRadiusPx: 28,        // Default corner radius for the rounded chat input box.
+      inputMaskPaddingX: 0,           // Exact outer pill edge for pixel-accurate ball collision.
+      inputMaskPaddingBottom: 0,      // Exact outer bottom edge for pixel-accurate ball collision.
+      inputMaskPaddingTop: 0,         // Exact outer top edge so snow cap & balls kiss the border.
+      inputCornerRadiusPx: 32,        // Fallback pill corner radius for Gemini's 64px input box.
 
       // Landing detection on top of the snow cap / chat input box.
       landEdgeTolerancePx: 6,         // Vertical hit tolerance around the snow surface.
@@ -138,7 +138,7 @@
         settleRate: 2.6,                // Sideways diffusion rate per second so bumps stay smooth.
         maxSettleStepFactor: 0.42,      // Stability cap for explicit diffusion step per frame.
 
-        // Picking up and consuming snow with snowballs.
+        // Picking up, hover-brushing, and consuming snow with snowballs.
         minPickupHeightPx: 1.8,         // Minimum local cap height required to scoop a new snowball.
         pickupExtraHitTopPx: 12,        // Extra vertical grab tolerance above the cap crest.
         pickupExtraHitBottomPx: 12,     // Extra vertical grab tolerance slightly below the box top edge.
@@ -146,19 +146,25 @@
         rollConsumeMaxPxPerSec: 22,     // Max cap height consumed per second while rolling over snow.
         rollContactHeightSlackPx: 10,   // Distance tolerance above cap surface to count as rolling on snow.
         scoopPuffCount: 8,              // Tiny crisp flecks puffed when lifting a fresh snowball.
+        hoverBrushEnabled: true,        // Moving cursor over cap brushes snow & plows snowballs (no click).
+        hoverBrushTopSlackPx: 8,        // Distance above cap surface where hover cursor brushes snow.
+        hoverBrushBottomSlackPx: 8,     // Distance below box rim where hover cursor brushes snow.
+        hoverBrushRadiusPx: 20,         // Half-width brushed under a moving cursor (CSS px).
+        hoverBrushMinSpeedPxPerSec: 28, // Ignore tiny pointer jitter when hover-brushing snow.
+        hoverBrushDepthFactor: 0.32,    // Fraction of local snow depth swept away per fast brush stroke.
+        hoverBrushPuffChance: 0.38,     // Probability of emitting tiny flecks while brushing snow.
+        hoverBrushPuffMin: 2,           // Min flecks emitted by a hover brush puff.
+        hoverBrushPuffMax: 5,           // Max flecks emitted by a hover brush puff.
+        hoverFormBallAreaPx2: 190,      // Consumed snow area needed to plow a loose ball without clicking.
+        hoverFormBallPushScale: 0.28,   // Initial roll speed multiplier from cursor velocity.
+        hoverFormCooldownSeconds: 0.6,  // Brief cooldown before another hover-formed ball can spawn.
 
-        // Corner wrapping and organic wave contours (inspired by soft holiday drifts).
-        cornerOverhangPx: 2,          // Slight horizontal overhang past outer left/right border.
-        minCornerWrapPx: 12,          // Fallback corner wrap radius when box radius is tiny.
-        maxCornerWrapRatio: 0.2,      // Upper corner wrap radius as a fraction of box width.
-        cornerWrapDropRatio: 0.36,    // How far left/right snow cheeks curve down around corners.
-        minCornerWrapDropPx: 5,       // Minimum downward wrap at left/right corners (CSS px).
-        maxCornerWrapDropPx: 11,      // Maximum downward wrap at left/right corners (CSS px).
-        minCornerThicknessPx: 1.5,    // Guarantees top and bottom curves never cross at corners.
-        shoulderCurvePower: 2.4,      // Controls how smoothly the cap rounds down at left/right ends.
-        shoulderWidthRatio: 0.11,     // Fraction of box width used for rounded side shoulders.
-        shoulderMinWidthPx: 18,       // Minimum rounded shoulder width on narrow boxes (CSS px).
-        shoulderMaxWidthPx: 38,       // Maximum rounded shoulder width on wide boxes (CSS px).
+        // Circular corner wrapping (follows exact arc of both rounded rects & full pill boxes).
+        maxWrapAngleRad: 1.02,          // Max corner arc angle wrapped (~58 deg; stops overhanging pills).
+        minCornerThicknessPx: 1.0,      // Guarantees top and bottom curves never cross near tips.
+        shoulderCurvePower: 1.85,       // Smoothness of snow dome tapering down to the pill border.
+        shoulderMinWidthPx: 18,         // Minimum rounded shoulder taper width (CSS px).
+        shoulderMaxWidthPx: 44,         // Maximum rounded shoulder taper width on full pills (CSS px).
 
         // Multi-harmonic drift bias wave (guides growing snow into soft rolling mounds).
         primaryWaveAmpPx: 8.5,        // Relative strength of broad drift mounds.
@@ -240,7 +246,7 @@
         gravity: 980,                 // Downward acceleration in CSS px/s².
         bounce: 0,                    // Restitution (0 = no bounce, wet-snow thud and roll).
         growthRate: 0.72,             // Scales consumed cap snow area into ball cross-section growth.
-        lumpiness: 0.065,             // Mild organic lumpiness (kept low so balls stay mostly round).
+        lumpiness: 0.04,              // Gentle organic wobble so balls stay smooth and mostly round.
 
         // Slider bounds shared by popup UI.
         maxBallSizeMin: 16,           // Minimum selectable max ball radius in popup.
@@ -265,7 +271,10 @@
         dragRollConsumeMinPx: 4,      // Minimum horizontal drag delta to trigger rolling snow pickup.
 
         // Collision bursting, stacking, and snowman knock-off.
-        hardHitBurstSpeed: 680,       // Impact speed above which a ball bursts into powder.
+        hardHitBurstSpeed: 420,       // Shatters when dropped from a little high (~90px) or flung hard.
+        impactPuffMinSpeed: 120,      // Minimum landing speed that kicks up small contact flecks.
+        impactPuffCountMin: 5,        // Smallest impact dust puff count.
+        impactPuffCountMax: 10,       // Largest impact dust puff count.
         knockOffSpeed: 210,           // Hit speed that knocks pieces off a snowman stack.
         stackMaxImpactSpeed: 195,     // Maximum gentle drop speed that allows stacking.
         stackMaxHorizRatio: 0.72,     // Horizontal alignment tolerance relative to combined radii.

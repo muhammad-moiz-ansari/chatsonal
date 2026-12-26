@@ -59,9 +59,9 @@
    */
   const SELECTORS = {
     inputBox: [
-      "input-area-v2 fieldset > div",
-      "input-area-v2 fieldset",
       "input-area-v2",
+      "input-area-v2 fieldset",
+      "input-area-v2 fieldset > div",
     ],
     sidebar: [
       "bard-sidenav",
@@ -69,7 +69,6 @@
     ],
     topBar: [
       "top-bar-actions",
-      "bard-mode-switcher",
       "chat-app-side-nav-menu-button",
     ],
     buttons: [
@@ -151,9 +150,11 @@
         }
         const style = window.getComputedStyle(el);
         const parsedRadius = parseFloat(style.borderTopLeftRadius);
-        const radius = Number.isFinite(parsedRadius) && parsedRadius > 0
+        const rawRadius = Number.isFinite(parsedRadius) && parsedRadius > 0
           ? parsedRadius
           : winterCfg.inputCornerRadiusPx;
+        // Clamp pill radii (e.g. 9999px or 40px on a 64px box) to the exact semicircle radius.
+        const radius = Math.min(rawRadius, rect.width / 2, rect.height / 2);
         const maskRect = toMaskRect(
           rect,
           winterCfg.inputMaskPaddingX,
@@ -262,12 +263,24 @@
 
       const inputEntry = findInputEntry(SELECTORS.inputBox, viewportWidth, viewportHeight);
       const landRect = inputEntry ? inputEntry.rect : null;
-      const excludeRects = landRect ? overlayRects.concat([landRect]) : overlayRects;
+      // Skip buttons sitting inside the input pill so they never slice snow cap or balls.
+      const filteredOverlays = landRect
+        ? overlayRects.filter(
+            (r) =>
+              !(
+                r.left >= landRect.left &&
+                r.right <= landRect.right &&
+                r.top >= landRect.top &&
+                r.bottom <= landRect.bottom
+              )
+          )
+        : overlayRects;
+      const excludeRects = landRect ? filteredOverlays.concat([landRect]) : filteredOverlays;
       const isDarkMode = detectDarkMode(inputEntry ? inputEntry.element : null);
 
       return {
         excludeRects,
-        overlayRects,
+        overlayRects: filteredOverlays,
         landRect,
         isDarkMode,
       };
