@@ -20,7 +20,8 @@ A lightweight Manifest V3 browser extension that adds gentle, interactive season
 - **Scoop a snowball:** Click and drag directly on the snow cap to scoop out a snowball (with a tiny puff of flecks; a delicate residual ribbon with curled corners stays behind and rebuilds as new snow falls).
 - **Roll to grow:** Drag or roll a snowball along the snow cap to pack on more snow—the snow under the ball is consumed as it grows.
 - **Throw:** Flick a snowball and release to throw it. It rolls realistically across the chat box (with no bounce), slides off rounded corners, and disappears cleanly if it leaves the left, right, or bottom edge of the screen.
-- **Burst:** Throwing a ball higher than the configured burst height above the chat box—or slamming it very hard—bursts it into powdered snow that drifts down and fades.
+- **Burst & pile back up:** Throwing a ball higher than the configured burst height above the chat box—or slamming it very hard (or dropping from ~100px+)—shatters it into a dense spray of flecks and clumps that **drifts back down and adds snow to the pile**.
+- **Corner frost:** Delicate crystalline window frost with branching fern needles and mist hugs the inside corners of the rounded chat box (cached offscreen, clipped strictly inside the border, dark & light theme aware; toggle via `config.winter.frost.enabled`).
 - **Build a snowman:** Gently drop one snowball onto another (up to 3 high). Any stack of 2 or 3 balls gets pebble eyes, a carrot nose, a tilted knitted winter beanie, a striped scarf, twig arms, and coal buttons.
 - **Move or take apart:**
   - Drag the **bottom ball** to move the whole snowman.

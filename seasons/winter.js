@@ -686,6 +686,263 @@
   };
 
   /**
+   * Deterministic PRNG (mulberry32) so frost crystal patterns stay stable across resizes.
+   */
+  function createSeededRandom(seed) {
+    let state = seed >>> 0;
+    return function nextRandom() {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /**
+   * Draws a delicate branching ice-crystal fern dendrite growing inward from the box rim.
+   */
+  function drawFrostFrond(ctx, x, y, angle, length, frostCfg, palette, rand, alphaScale) {
+    const endX = x + Math.cos(angle) * length;
+    const endY = y + Math.sin(angle) * length;
+
+    // Faint cold sheen underneath the main needle.
+    ctx.save();
+    ctx.globalAlpha *= alphaScale;
+    ctx.lineCap = "round";
+    ctx.strokeStyle = palette.frondGlowColor;
+    ctx.lineWidth = frostCfg.frondLineWidthPx * 2.2;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(endX, endY);
+    ctx.stroke();
+
+    // Crisp hair-thin main crystal stem.
+    ctx.strokeStyle = palette.frondColor;
+    ctx.lineWidth = frostCfg.frondLineWidthPx;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(endX, endY);
+    ctx.stroke();
+
+    // V-shaped side fern barbs along the stem.
+    ctx.lineWidth = frostCfg.frondBarbLineWidthPx;
+    for (let t = frostCfg.frondBarbStepMin; t <= frostCfg.frondBarbStepMax; t += frostCfg.frondBarbSpacing) {
+      const bx = x + Math.cos(angle) * length * t;
+      const by = y + Math.sin(angle) * length * t;
+      const barbLen = length * (1 - t * 0.58) * frostCfg.frondBarbLengthRatio * (0.7 + rand() * 0.5);
+      for (const side of [-1, 1]) {
+        const bAngle = angle + side * (frostCfg.frondBarbAngleRad + (rand() - 0.5) * 0.16);
+        const ex = bx + Math.cos(bAngle) * barbLen;
+        const ey = by + Math.sin(bAngle) * barbLen;
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+
+        // Occasional finer secondary fork near the outer half of a barb.
+        if (rand() < frostCfg.frondSubBranchChance && barbLen > 5) {
+          const midX = (bx + ex) / 2;
+          const midY = (by + ey) / 2;
+          const subAngle = bAngle + side * frostCfg.frondBarbAngleRad * 0.7;
+          ctx.beginPath();
+          ctx.moveTo(midX, midY);
+          ctx.lineTo(midX + Math.cos(subAngle) * barbLen * 0.45, midY + Math.sin(subAngle) * barbLen * 0.45);
+          ctx.stroke();
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Cached crystalline window-frost overlay clipped strictly inside the rounded input box.
+   * Rebuilt only when box size, corner radius, DPR, or light/dark theme changes.
+   */
+  const windowFrost = {
+    canvas: null,
+    key: "",
+    strength: 0,
+
+    reset() {
+      this.canvas = null;
+      this.key = "";
+      this.strength = 0;
+    },
+
+    update(dt, frostCfg, avgCapHeight, fullRefPx) {
+      if (!frostCfg || !frostCfg.enabled) {
+        this.strength = 0;
+        return;
+      }
+      if (this.strength === 0) {
+        this.strength = frostCfg.initialStrength;
+      }
+      const depthFactor = fullRefPx > 0 ? clamp(avgCapHeight / fullRefPx, 0, 1) : 0;
+      const target =
+        frostCfg.initialStrength + (frostCfg.maxStrength - frostCfg.initialStrength) * depthFactor;
+      const blend = Math.min(1, frostCfg.strengthEaseRate * dt);
+      this.strength += (target - this.strength) * blend;
+    },
+
+    _buildCache(w, h, r, dpr, frostCfg, isDarkMode) {
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(w * dpr));
+      canvas.height = Math.max(1, Math.round(h * dpr));
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const palette = isDarkMode ? frostCfg.darkPalette : frostCfg.lightPalette;
+      const rand = createSeededRandom(frostCfg.seed);
+      const clampedR = clamp(r, 0, Math.min(w, h) / 2);
+
+      // Clip strictly inside the rounded pill input box.
+      traceRoundedRect(ctx, 0, 0, w, h, clampedR);
+      ctx.clip();
+
+      // 1. Subtle icy mist border hugging the rounded rim.
+      traceRoundedRect(ctx, 0, 0, w, h, clampedR);
+      ctx.strokeStyle = palette.rimMistColor;
+      ctx.lineWidth = frostCfg.rimMistBandPx;
+      ctx.stroke();
+
+      // 2. Asymmetric radial icy haze at the 4 corners (leaves center readable).
+      const baseCornerMist = h * frostCfg.mistCornerRadiusRatio;
+      const cornerSpecs = [
+        { cx: w - clampedR * 0.25, cy: clampedR * 0.25, spec: frostCfg.corners.topRight, aMin: Math.PI * 0.56, aMax: Math.PI * 0.98 },
+        { cx: clampedR * 0.25, cy: h - clampedR * 0.25, spec: frostCfg.corners.bottomLeft, aMin: -Math.PI * 0.44, aMax: -Math.PI * 0.02 },
+        { cx: clampedR * 0.25, cy: clampedR * 0.25, spec: frostCfg.corners.topLeft, aMin: Math.PI * 0.02, aMax: Math.PI * 0.44 },
+        { cx: w - clampedR * 0.25, cy: h - clampedR * 0.25, spec: frostCfg.corners.bottomRight, aMin: Math.PI * 1.02, aMax: Math.PI * 1.44 },
+      ];
+
+      for (let i = 0; i < cornerSpecs.length; i += 1) {
+        const c = cornerSpecs[i];
+        const mistR = Math.max(18, baseCornerMist * (0.75 + c.spec.strength * 0.55));
+        const grad = ctx.createRadialGradient(c.cx, c.cy, 0, c.cx, c.cy, mistR);
+        grad.addColorStop(0, palette.mistColor);
+        grad.addColorStop(1, "rgba(255, 255, 255, 0)");
+        ctx.save();
+        ctx.globalAlpha = c.spec.strength;
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+        ctx.restore();
+      }
+
+      // 3. Fine crystalline dust speckles tightly hugging corners and top/bottom edges.
+      const perimeter = 2 * (w + h);
+      const totalDust = Math.round((perimeter / 100) * frostCfg.dustCountPer100Px);
+      const maxEdgeDepth = h * frostCfg.edgeDustDepthRatio;
+
+      for (let i = 0; i < totalDust; i += 1) {
+        let px;
+        let py;
+        let alpha = 1;
+        const pick = rand();
+
+        if (pick < 0.72) {
+          // Corner-concentrated frost spray (heaviest top-right & bottom-left).
+          const cPick = rand();
+          let cIdx = 0;
+          if (cPick < 0.44) {
+            cIdx = 0; // top-right
+          } else if (cPick < 0.74) {
+            cIdx = 1; // bottom-left
+          } else if (cPick < 0.88) {
+            cIdx = 2; // top-left
+          } else {
+            cIdx = 3; // bottom-right
+          }
+          const c = cornerSpecs[cIdx];
+          const reachX = Math.max(24, w * 0.16 * (0.55 + c.spec.strength * 0.65));
+          const reachY = Math.max(18, h * 0.82 * (0.55 + c.spec.strength * 0.45));
+          const fx = Math.pow(rand(), frostCfg.dustEdgeFalloff);
+          const fy = Math.pow(rand(), frostCfg.dustEdgeFalloff * 0.9);
+          px = cIdx === 0 || cIdx === 3 ? w - fx * reachX : fx * reachX;
+          py = cIdx === 0 || cIdx === 2 ? fy * reachY : h - fy * reachY;
+          alpha = (0.35 + rand() * 0.65) * c.spec.strength * (1 - Math.max(fx, fy) * 0.6);
+        } else {
+          // Sparse dust clinging along the top and bottom borders.
+          px = rand() * w;
+          const depth = Math.pow(rand(), frostCfg.dustEdgeFalloff) * maxEdgeDepth;
+          py = rand() < 0.62 ? depth : h - depth;
+          alpha = (0.2 + rand() * 0.45) * (1 - depth / Math.max(1, maxEdgeDepth));
+        }
+
+        const sz = frostCfg.dustMinSizePx + rand() * (frostCfg.dustMaxSizePx - frostCfg.dustMinSizePx);
+        ctx.save();
+        ctx.globalAlpha = clamp(alpha, 0, 1);
+        ctx.fillStyle = rand() < frostCfg.dustBrightChance ? palette.dustBrightColor : palette.dustColor;
+        ctx.beginPath();
+        ctx.arc(px, py, sz * 0.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 4. Delicate branching ice-crystal fern dendrites anchored around the 4 corners.
+      for (let i = 0; i < cornerSpecs.length; i += 1) {
+        const c = cornerSpecs[i];
+        const maxLen = Math.min(
+          frostCfg.frondMaxLengthPx,
+          Math.max(frostCfg.frondMinLengthPx, h * c.spec.lengthRatio)
+        );
+        for (let f = 0; f < c.spec.fronds; f += 1) {
+          const t = c.spec.fronds > 1 ? f / (c.spec.fronds - 1) : 0.5;
+          const baseX =
+            i === 0 || i === 3
+              ? w - clampedR * 0.1 - rand() * (w * 0.11 * c.spec.strength + clampedR * 0.4)
+              : clampedR * 0.1 + rand() * (w * 0.11 * c.spec.strength + clampedR * 0.4);
+          const baseY =
+            i === 0 || i === 2
+              ? rand() * clampedR * 0.55
+              : h - rand() * clampedR * 0.55;
+          const angle = c.aMin + t * (c.aMax - c.aMin) + (rand() - 0.5) * 0.25;
+          const len =
+            (frostCfg.frondMinLengthPx + rand() * (maxLen - frostCfg.frondMinLengthPx)) *
+            (0.7 + rand() * 0.45);
+          drawFrostFrond(ctx, baseX, baseY, angle, len, frostCfg, palette, rand, c.spec.strength);
+        }
+      }
+
+      // Sparse delicate needles creeping inward from the top and bottom flat rims.
+      for (let f = 0; f < frostCfg.topRimFronds; f += 1) {
+        const x = clampedR + rand() * Math.max(1, w - clampedR * 2);
+        const angle = Math.PI * 0.5 + (rand() - 0.5) * 0.65;
+        const minL = frostCfg.frondMinLengthPx * 0.7;
+        const len = minL + rand() * (frostCfg.frondMaxLengthPx * 0.48 - minL);
+        drawFrostFrond(ctx, x, 0, angle, len, frostCfg, palette, rand, 0.58);
+      }
+      for (let f = 0; f < frostCfg.bottomRimFronds; f += 1) {
+        const x = clampedR + rand() * Math.max(1, w - clampedR * 2);
+        const angle = -Math.PI * 0.5 + (rand() - 0.5) * 0.65;
+        const minL = frostCfg.frondMinLengthPx * 0.6;
+        const len = minL + rand() * (frostCfg.frondMaxLengthPx * 0.36 - minL);
+        drawFrostFrond(ctx, x, h, angle, len, frostCfg, palette, rand, 0.45);
+      }
+
+      return canvas;
+    },
+
+    render(ctx, landRect, frostCfg, dpr, isDarkMode) {
+      if (!frostCfg || !frostCfg.enabled || !landRect || this.strength <= 0) {
+        return;
+      }
+      const w = Math.max(1, Math.round(landRect.width));
+      const h = Math.max(1, Math.round(landRect.height));
+      const r = Math.round(landRect.radius || 0);
+      const key = `${w}x${h}@${r}:${isDarkMode ? "d" : "l"}:${dpr}`;
+
+      if (this.key !== key || !this.canvas) {
+        this.canvas = this._buildCache(w, h, r, dpr, frostCfg, isDarkMode);
+        this.key = key;
+      }
+
+      ctx.save();
+      ctx.globalAlpha = clamp(this.strength, 0, 1);
+      ctx.drawImage(this.canvas, landRect.left, landRect.top, landRect.width, landRect.height);
+      ctx.restore();
+    },
+  };
+
+  /**
    * Draws original cozy accessories for stacked snowmen (2+ balls):
    * - Knitted winter beanie with ribbed cuff and fluffy pom-pom
    * - Pebble eyes with tiny catchlights, playful carrot nose, pebble smile
@@ -953,6 +1210,7 @@
       this.hoverCooldown = 0;
       this.elapsedSeconds = 0;
       snowCap.reset();
+      windowFrost.reset();
     },
 
     clearSnowballs() {
@@ -1060,11 +1318,12 @@
       }
     },
 
-    _spawnPowder(x, y, radius, baseVx, baseVy, ballCfg, customCount) {
+    _spawnPowder(x, y, radius, baseVx, baseVy, ballCfg, customCount, settlesToPile) {
       const count =
         typeof customCount === "number"
           ? customCount
           : Math.round(randomBetween(ballCfg.powderCountMin, ballCfg.powderCountMax));
+      const canSettle = settlesToPile !== false;
       for (let i = 0; i < count; i += 1) {
         const angle = Math.random() * Math.PI * 2;
         const speed = randomBetween(ballCfg.powderSpeedMin, ballCfg.powderSpeedMax);
@@ -1085,14 +1344,26 @@
           age: 0,
           life,
           phase: Math.random() * Math.PI * 2,
+          settlesToPile: canSettle,
         });
       }
     },
 
-    _burstUnit(unit, ballCfg) {
+    _burstUnit(unit, ballCfg, landRect, capCfg) {
       for (let i = 0; i < unit.balls.length; i += 1) {
         const b = unit.balls[i];
-        this._spawnPowder(b.x, b.y, b.radius, unit.vx, unit.vy, ballCfg);
+        this._spawnPowder(b.x, b.y, b.radius, unit.vx, unit.vy, ballCfg, undefined, true);
+        // Immediate soft splash mound when a ball shatters directly against the box top.
+        if (landRect && capCfg && capCfg.shatterSplashMultiplier > 0) {
+          const bounds = snowCap._getBounds(landRect, capCfg);
+          if (
+            b.x >= bounds.left &&
+            b.x <= bounds.right &&
+            Math.abs(b.y - landRect.top) <= b.radius + capCfg.maxHeight
+          ) {
+            snowCap.deposit(b.x, b.radius * capCfg.shatterSplashMultiplier, landRect, capCfg);
+          }
+        }
       }
       if (this.drag && this.drag.unit === unit) {
         this.drag = null;
@@ -1484,7 +1755,7 @@
       if (vn < 0) {
         const impactSpeed = -vn;
         if (impactSpeed >= ballCfg.hardHitBurstSpeed) {
-          this._burstUnit(unit, ballCfg);
+          this._burstUnit(unit, ballCfg, landRect, capCfg);
           return true;
         }
 
@@ -1737,8 +2008,10 @@
       for (let i = 0; i < spawned.length; i += 1) {
         this.units.push(spawned[i]);
       }
+      const burstLandRect = env && env.layout ? env.layout.landRect : null;
+      const burstCapCfg = env && env.config && env.config.winter ? env.config.winter.snowCap : null;
       toBurst.forEach((unit) => {
-        this._burstUnit(unit, ballCfg);
+        this._burstUnit(unit, ballCfg, burstLandRect, burstCapCfg);
         this._removeUnit(unit);
       });
     },
@@ -1806,7 +2079,7 @@
           // Burst if higher than burstHeight above the chat box.
           const topBall = unit.balls[unit.balls.length - 1];
           if (landRect && topBall.y - topBall.radius < landRect.top - ballCfg.burstHeight) {
-            this._burstUnit(unit, ballCfg);
+            this._burstUnit(unit, ballCfg, landRect, winterCfg.snowCap);
             this.units.splice(i, 1);
             continue;
           }
@@ -1827,9 +2100,14 @@
       }
     },
 
-    _updatePowder(dt, ballCfg) {
+    _updatePowder(dt, ballCfg, landRect, capCfg) {
       let writeIdx = 0;
       const dragFactor = Math.exp(-ballCfg.powderDrag * dt);
+      const bounds = landRect && capCfg ? snowCap._getBounds(landRect, capCfg) : null;
+      const depMult = capCfg && typeof capCfg.powderDepositMultiplier === "number"
+        ? capCfg.powderDepositMultiplier
+        : 0;
+
       for (let i = 0; i < this.powder.length; i += 1) {
         const p = this.powder[i];
         p.age += dt;
@@ -1839,9 +2117,22 @@
         p.vx *= dragFactor;
         p.vy = p.vy * dragFactor + ballCfg.powderGravity * dt;
         const sway = Math.sin(p.age * ballCfg.powderSwayFreq + p.phase) * ballCfg.powderSwayAmpPx;
+        const prevY = p.y;
         p.x += (p.vx + sway) * dt;
         p.y += p.vy * dt;
         p.angle += p.spin * dt;
+
+        // Shattered snow powder that falls onto the chat box adds back into the snow pile.
+        if (p.settlesToPile && p.vy > 0 && bounds && depMult > 0) {
+          if (p.x >= bounds.left && p.x <= bounds.right) {
+            const surfaceY = snowCap.surfaceYAt(p.x, landRect, capCfg);
+            if (prevY <= surfaceY + p.radius && p.y >= surfaceY - p.radius) {
+              snowCap.deposit(p.x, p.radius * depMult, landRect, capCfg);
+              continue;
+            }
+          }
+        }
+
         this.powder[writeIdx] = p;
         writeIdx += 1;
       }
@@ -1927,7 +2218,17 @@
       }
 
       this._updateSnowballs(dt, env, landRect);
-      this._updatePowder(dt, cfg.snowballs);
+      this._updatePowder(dt, cfg.snowballs, landRect, cfg.snowCap);
+
+      let avgCapHeight = 0;
+      if (snowCap.heights.length > 0) {
+        let sum = 0;
+        for (let i = 0; i < snowCap.heights.length; i += 1) {
+          sum += snowCap.heights[i];
+        }
+        avgCapHeight = sum / snowCap.heights.length;
+      }
+      windowFrost.update(dt, cfg.frost, avgCapHeight, cfg.snowCap.fullThicknessRefPx);
     },
 
     _renderBall(ctx, ball, ballCfg, ballPalette, grainPattern, landRect) {
@@ -2071,7 +2372,12 @@
         }
       }
 
-      // 4. Draw dynamic snow cap IN FRONT of resting snowballs.
+      // 4. Draw delicate crystalline window frost clipped inside the rounded input box.
+      if (landRect && cfg.frost) {
+        windowFrost.render(ctx, landRect, cfg.frost, env.dpr || 1, isDarkMode);
+      }
+
+      // 5. Draw dynamic snow cap IN FRONT of resting snowballs and top rim frost.
       if (landRect) {
         snowCap.render(ctx, landRect, cfg.snowCap, isDarkMode);
       }

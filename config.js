@@ -125,6 +125,8 @@
         growthSpeed: 2.2,               // Snow deposited per landing flake (multiplied by flake radius).
         ambientAccumulationPxPerSec: 0.85, // Smooth steady buildup while snow is falling (~15s to thick cap).
         ambientRateRefCount: 42,        // Reference flake count for scaling ambient buildup rate.
+        powderDepositMultiplier: 0.22,  // Scales falling burst powder particles into pile growth.
+        shatterSplashMultiplier: 0.18,  // Immediate soft mound deposited right where a ball shatters.
         maxHeight: 28,                  // Saturated max cap height matching Claude's ~18-26px cap.
 
         // Heightfield resolution and settling physics.
@@ -234,6 +236,62 @@
           bottomEdgeColor: "rgba(96, 120, 158, 0.28)",  // Defined wavy lower edge on white.
           grainDarkColor: "rgba(120, 142, 174, 0.26)",  // Cool matte grain specks.
           grainLightColor: "rgba(255, 255, 255, 0.72)", // Soft bright grain specks.
+        },
+      },
+
+      // Delicate crystalline window-frost overlay clipped inside the rounded input box.
+      frost: {
+        enabled: true,                  // Set false to disable corner frost on the chat box.
+        seed: 20261226,                 // Deterministic crystal layout seed (no flicker on resize).
+        initialStrength: 0.65,          // Starting frost opacity factor (0-1) before cap builds.
+        maxStrength: 1.0,               // Full frost opacity once the snow cap thickens.
+        strengthEaseRate: 1.5,          // Smoothness of frost deepening over time.
+
+        // Corner haze radii & asymmetric strengths (matches organic reference screenshot).
+        mistCornerRadiusRatio: 0.58,    // Corner mist reach relative to box height (keeps center clear).
+        edgeDustDepthRatio: 0.32,       // How far rim dust creeps inward along top/bottom edges.
+        dustCountPer100Px: 145,         // Crystalline dust density scaled to box perimeter.
+        dustEdgeFalloff: 2.3,           // >1 concentrates speckles tightly near edges and corners.
+        dustMinSizePx: 0.55,            // Smallest frost crystal speck size (CSS px).
+        dustMaxSizePx: 1.7,             // Largest frost crystal speck size (CSS px).
+        dustBrightChance: 0.34,         // Share of brighter ice specks vs soft mist specks.
+
+        // Asymmetric corner crystal strengths (0-1): heaviest top-right & bottom-left.
+        corners: {
+          topRight: { strength: 1.0, fronds: 16, lengthRatio: 0.56 },
+          bottomLeft: { strength: 0.78, fronds: 11, lengthRatio: 0.44 },
+          topLeft: { strength: 0.48, fronds: 7, lengthRatio: 0.34 },
+          bottomRight: { strength: 0.44, fronds: 6, lengthRatio: 0.32 },
+        },
+        topRimFronds: 10,               // Spare delicate needles creeping down from the top rim.
+        bottomRimFronds: 6,             // Spare delicate needles creeping up from the bottom rim.
+        frondMinLengthPx: 8,            // Minimum ice-needle length (CSS px).
+        frondMaxLengthPx: 34,           // Maximum ice-needle length along big corners (CSS px).
+        frondLineWidthPx: 0.85,         // Hair-thin main crystal stem width (CSS px).
+        frondBarbLineWidthPx: 0.6,      // Finer side-barb width (CSS px).
+        frondBarbAngleRad: 0.68,        // Angle of side fern needles (~39 deg).
+        frondBarbLengthRatio: 0.42,     // Side needle length relative to remaining main stem.
+        frondBarbStepMin: 0.2,          // First barb position along stem (0-1).
+        frondBarbStepMax: 0.88,         // Last barb position along stem (0-1).
+        frondBarbSpacing: 0.16,         // Normalized step between needle pairs along a stem.
+        frondSubBranchChance: 0.35,     // Chance of a secondary delicate fork on a barb.
+        rimMistBandPx: 14,              // Subtle frosted border glow width inside the box rim.
+
+        darkPalette: {
+          mistColor: "rgba(206, 224, 245, 0.16)",       // Soft icy corner haze on dark input.
+          rimMistColor: "rgba(218, 232, 248, 0.11)",    // Subtle frosted rim glow.
+          dustColor: "rgba(218, 232, 248, 0.36)",       // Fine crystalline speckles.
+          dustBrightColor: "rgba(244, 249, 255, 0.62)", // Crisp sparkling frost specks.
+          frondColor: "rgba(222, 236, 252, 0.34)",      // Delicate fern-like ice needles.
+          frondGlowColor: "rgba(196, 220, 248, 0.14)",  // Faint cold sheen behind major stems.
+        },
+        lightPalette: {
+          mistColor: "rgba(128, 162, 206, 0.16)",       // Cool frosted haze visible on light input.
+          rimMistColor: "rgba(138, 170, 212, 0.12)",    // Soft icy rim sheen.
+          dustColor: "rgba(116, 150, 196, 0.34)",       // Cool matte frost speckles.
+          dustBrightColor: "rgba(255, 255, 255, 0.72)", // Subtle sparkling ice highlights.
+          frondColor: "rgba(104, 140, 188, 0.34)",      // Crisp cool-blue ice needles.
+          frondGlowColor: "rgba(148, 182, 224, 0.16)",  // Faint frosty sheen.
         },
       },
 
